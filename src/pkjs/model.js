@@ -1,0 +1,157 @@
+'use strict';
+function stop(state) { throw {state:state}; }
+function validate(ok) { if (!ok) stop('invalid'); }
+function integer(n) { return typeof n === 'number' && n >= 0 && n <= 9007199254740991 && n % 1 === 0; }
+function id(n) { return integer(n) && n > 0; }
+function text(s) { return typeof s === 'string' && /\S/.test(s); }
+function rows(a) { validate(Array.isArray(a)); return a; }
+function checkSession(s, account) {
+  if (s === null) stop('none');
+  validate(id(s.houseId) && id(s.id) && typeof s.live === 'boolean');
+  if (!s.live || s.closedAt !== null) stop('closed');
+  validate(typeof s.allStores === 'boolean' && rows(s.listIds).length && s.listIds.every(id));
+  var stores = rows(s.stores).map(function(x) { validate(id(x.storeId)); return x.storeId; });
+  validate(s.allStores || !stores.length ? s.activeStoreId === null : stores.indexOf(s.activeStoreId) >= 0);
+  if (!text(account) || rows(s.memberIds).indexOf(account) < 0) stop('auth');
+  return s;
+}
+function label(entries, id, fallback) {
+  for (var i = 0; i < entries.length; i++) {
+    if (entries[i].id === id) return entries[i].name;
+  }
+  return fallback;
+}
+
+// Reserve room for a visible marker. Never split UTF-8 or pass embedded NUL.
+function clip(value, limit) {
+  var s = (value || '').replace(/[\x00-\x1f\x7f\s]+/g, ' ').trim();
+  var bytes = 0, cut = 0;
+  for (var i = 0; i < s.length; i++) {
+    var c = s.charCodeAt(i);
+    if (c >= 0xd800 && c <= 0xdfff) {
+      var low = s.charCodeAt(++i);
+      validate(c <= 0xdbff && low >= 0xdc00 && low <= 0xdfff);
+      bytes += 4;
+    } else bytes += c < 128 ? 1 : (c < 2048 ? 2 : 3);
+    if (bytes <= limit - 3) cut = i + 1;
+    if (bytes > limit) return s.slice(0, cut) + '...';
+  }
+  return s;
+}
+function indexOfId(items, key) {
+  for (var i = 0; i < items.length; i++) if (items[i].id === key) return i;
+  return -1;
+}
+
+// Review has no reliable per-item author. A contradictory checker or an
+// explicit assignment excluding this store cannot be treated as eligible.
+function canReturn(session,item,bucket) {
+  if (bucket !== session.activeStoreId) return false;
+  if (item.checkedBy != null && item.checkedBy !== session.userId) return false;
+  return bucket === null || !item.storeIds.length || item.storeIds.indexOf(bucket) >= 0;
+}
+exports.canReturn = canReturn;
+exports.scope = function(s, uid) {
+  checkSession(s,uid);
+  return JSON.stringify([uid,s.id,s.houseId,s.activeStoreId,s.allStores,s.listIds,s.stores.map(function(x){return x.storeId;})]);
+};
+// Validate a single response without assuming its sibling was delivered.
+// Complete views share a seen set across both halves, including all buckets.
+function checkPart(s,data,reviewing,seen) {
+  seen = seen || {};
+  function checkItem(item) {
+    validate(item && id(item.id) && !seen[item.id] && s.listIds.indexOf(item.listId) >= 0 && text(item.name) &&
+      (item.quantity === null || typeof item.quantity === 'string') &&
+      (item.categoryId === null || id(item.categoryId)) && integer(item.updatedAt) && rows(item.storeIds).every(id));
+    seen[item.id] = true;
+  }
+  if (!reviewing) return rows(data).forEach(checkItem);
+  validate(data && integer(data.uncheckedCount));
+  rows(data.stores).forEach(function(bucket) {
+    validate(bucket && (bucket.storeId === null || id(bucket.storeId)));
+    rows(bucket.items).forEach(checkItem);
+  });
+}
+exports.checkPart = checkPart;
+exports.view = function(s, stores, categories, items, review, previous, prefix, reference) {
+  var done = 0, seen = {}, cart = [], location = {};
+  function storeName(key) {
+    if (key === null) return s.allStores ? 'Combined' : 'Any store';
+    return label(stores, key, 'Store #' + key);
+  }
+  rows(stores).concat(rows(categories)).forEach(function(x) { validate(id(x.id) && text(x.name)); });
+  checkPart(s,items,false,seen);
+  checkPart(s,review,true,seen);
+  review.stores.forEach(function(bucket) {
+    bucket.items.forEach(function(item) {
+      cart.push(item);
+      location[item.id] = bucket.storeId;
+    });
+    if (bucket.storeId === s.activeStoreId) done += bucket.items.length;
+  });
+  var reviewing = false, positions = [0,0], issued = [];
+  if (previous) {
+    reviewing = previous.reviewing;
+    positions = [Math.max(0,indexOfId(items,previous.item)), Math.max(0,indexOfId(cart,previous.cart))];
+  }
+  function selection() {
+    var a = items[positions[0]], b = cart[positions[1]];
+    return {item:a && a.id, cart:b && b.id, reviewing:reviewing};
+  }
+  function card(op,anchor) {
+    if (anchor !== undefined && (op === 'next' || op === 'prev')) {
+      var origin = target(anchor);
+      if (!origin) return {State:'stale'};
+      positions[reviewing?1:0] = indexOfId(reviewing?cart:items,origin.id);
+    }
+    issued = [];
+    if (op === 'review') reviewing = true;
+    if (op === 'list') reviewing = false;
+    var list = reviewing ? cart : items, which = reviewing ? 1 : 0;
+    var progress = done + '/' + (done+items.length) + ' here';
+    if (!list.length) {
+      if (reviewing) return {State:'empty',Title:'Cart empty'};
+      return {State:review.uncheckedCount ? 'clear' : 'done', Store:clip(storeName(s.activeStoreId),40),
+        Title:review.uncheckedCount ? 'Store clear' : 'All collected',Progress:progress};
+    }
+    var step = op === 'next' ? 1 : (op === 'prev' ? -1 : 0);
+    var pos = (positions[which] + step + list.length) % list.length;
+    positions[which] = pos;
+    var item = list[pos];
+    var page = {State:reviewing ? 'cart' : 'item', Store:clip(storeName(reviewing ? location[item.id] : s.activeStoreId),40),
+      Group:clip(label(categories,item.categoryId,'Other'),40),Title:clip(item.name,48),
+      Qty:clip(item.quantity,40), Progress:reviewing ? 'Cart '+(pos+1)+'/'+cart.length : progress};
+    if (prefix) {
+      // On a check keep the other seven issued rows in range even if the
+      // user has moved to the opposite end while the POST was outstanding.
+      var start = list.length <= 8 ? 0 : Math.max(0,pos-2);
+      if (!op && previous && previous.first && list.length>8) {
+        // The old first row is only a layout hint, never a target. A
+        // concurrent reorder can move it outside the new selected window.
+        var priorStart = indexOfId(list,previous.first);
+        if (priorStart>=0 && (pos-priorStart+list.length)%list.length<8) start = priorStart;
+      }
+      var scope = reviewing ? prefix+'-c' : prefix;
+      var lines = [[scope, (pos-start+list.length)%list.length, list.length].join('\t')];
+      for (var i=0;i<Math.min(8,list.length);i++) {
+        var j = (start+i)%list.length, row = list[j];
+        var join = i && j && row.categoryId === list[j-1].categoryId;
+        var alias = reference(row.id), title = clip(row.name,48);
+        var blocked = reviewing && !canReturn(s,row,location[row.id]);
+        issued.push({ref:scope+':'+alias,id:row.id,title:title,cart:!!reviewing,blocked:blocked,next:list[(j+1)%list.length].id,
+          first:list[(start+(i===0?1:0))%list.length].id});
+        var tag = join?'c':'b';
+        var fields = [(blocked ? tag.toUpperCase() : tag)+alias,clip(label(categories,row.categoryId,'Other'),40),
+          title,clip(row.quantity,40)];
+        if (reviewing) fields.push(clip(storeName(location[row.id]),40));
+        lines.push(fields.join('\t'));
+      }
+      page.Rows = lines.join('\n');
+    }
+    return page;
+  }
+  function target(ref) {
+    for (var i=0;i<issued.length;i++) if (issued[i].ref === ref) return issued[i];
+  }
+  return {card:card, selection:selection, target:target};
+};

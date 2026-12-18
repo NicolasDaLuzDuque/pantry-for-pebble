@@ -1,0 +1,126 @@
+"use strict";
+function valid(base) {
+  if (typeof base !== 'string' || base.length > 384 || base.slice(0,8) !== 'https://') return false;
+  var parts = base.slice(8).split('/'), host = parts.shift();
+  if (host.length > 253 || !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(host)) return false;
+  if (/\.(?:localhost|local|internal|home\.arpa)$/.test(host)) return false;
+  return parts.every(function(segment) { return /^[a-zA-Z0-9_-]{1,64}$/.test(segment); });
+}
+var caps = '/ocs/v2.php/cloud/capabilities';
+function compatible(data) {
+  var pantry = data && data.capabilities && data.capabilities.pantry;
+  return pantry && pantry.version && pantry.version.string === '0.41.0' &&
+    Array.isArray(pantry.features) && ['shopping','stores','categories'].every(function(key) {
+      return pantry.features.indexOf(key) >= 0;
+    });
+}
+module.exports = function transport(env, base, editMode) {
+  var editable = false, closed = false, active = [], verified = false, auth;
+  function authorize(input) {
+    if (!verified || !input || auth || closed || active.length || input.consent !== true || input.base !== base) return false;
+    if (typeof input.login !== 'string' || typeof input.pass !== 'string' ||
+        !/^[\x21-\x7e]{1,128}$/.test(input.login) || input.login.indexOf(':') >= 0 ||
+        !/^[\x21-\x7e]{1,256}$/.test(input.pass)) return false;
+    try { auth = 'Basic ' + env.btoa(input.login + ':' + input.pass); }
+    catch (ignore) { return false; }
+    editable = editMode === true && input.editConsent === true && input.returns === true;
+    return true;
+  }
+  function privateGet(path, done) {
+    var allowed = /^\/ocs\/v2\.php\/(?:cloud\/user|apps\/pantry\/api\/(?:shopping\/sessions\/current|houses\/[1-9]\d*\/(?:stores|categories|shopping\/sessions\/[1-9]\d*\/(?:items|review))))$/;
+    if (!auth || typeof path !== 'string' || !allowed.test(path)) return done('blocked');
+    requestOCS('GET',path, done);
+  }
+  function change(house, session, item, op, done) {
+    function id(n) { return typeof n === 'number' && n>0 && n<=9007199254740991 && n%1===0; }
+    if (!editable || !auth || !id(house) || !id(session) || !id(item) ||
+        (op !== 'check' && op !== 'uncheck')) return done('blocked');
+    var path = '/ocs/v2.php/apps/pantry/api/houses/'+house+'/shopping/sessions/'+session+'/items/'+item+'/'+op;
+    requestOCS('POST',path,done);
+  }
+  // Abort in-flight requests without destroying an unexpired authorization.
+  // Each detached slot is marked ended before aborting: its late body is inert.
+  function interrupt() {
+    var ok = true;
+    while (active.length) if (!active.pop().cancel()) ok = false;
+    return ok;
+  }
+  function close() {
+    auth = null;
+    closed = true;
+    interrupt();
+  }
+  function requestOCS(method,path, reply) {
+    // Only two private EDIT reads can coexist. POST is always exclusive.
+    if (closed || active.length >= 2 || (active.length &&
+        (!editable || method !== 'GET' || active[0].method !== 'GET'))) return reply('blocked');
+    var ended = false, timer, slot = {method:method,cancel:cancel};
+    active.push(slot);
+    function done(error, data) {
+      if (ended || closed) return;
+      ended = true;
+      active.splice(active.indexOf(slot),1);
+      if (timer !== undefined) env.clearTimeout(timer);
+      reply(error, data);
+    }
+    var url = base + path + '?format=json';
+    var controller;
+    try { controller = new env.AbortController(); }
+    catch (ignore) { return done('blocked'); }
+    var options = {
+      method: method, mode: 'cors', credentials: 'omit', cache: 'no-store', redirect: 'error',
+      referrerPolicy: 'no-referrer', signal: controller.signal,
+      headers: {'OCS-APIRequest': 'true', Accept: 'application/json'}
+    };
+    if (path !== caps) options.headers.Authorization = auth;
+    try {
+      var request = new env.Request(url,options);
+      if (typeof env.fetch !== 'function' || typeof controller.abort !== 'function' || !request.signal ||
+          request.url !== url || request.method !== method || request.redirect !== 'error' || request.mode !== 'cors' ||
+          request.credentials !== 'omit' || request.cache !== 'no-store' || request.referrerPolicy !== 'no-referrer' ||
+          request.headers.get('Authorization') !== (path === caps ? null : auth) ||
+          request.headers.get('OCS-APIRequest') !== 'true') return done('blocked');
+    } catch (ignore) { return done('blocked'); }
+    function abort() {
+      try { controller.abort(); return true; } catch (ignore) { return false; }
+    }
+    function cancel() {
+      ended = true;
+      if (timer !== undefined) env.clearTimeout(timer);
+      return abort();
+    }
+    try {
+      timer = env.setTimeout(function() {
+        if (ended) return;
+        done(abort() ? 'timeout' : 'blocked');
+      }, 8000);
+    } catch (ignore) { return done('blocked'); }
+    function denied(code) { return code === 401 || code === 403; }
+    function parse(text) {
+      var ocs;
+      try { ocs = JSON.parse(text).ocs; } catch (ignore) { return done('invalid'); }
+      if (!ocs || !ocs.meta) return done('invalid');
+      if (denied(ocs.meta.statuscode)) return done('auth');
+      if (ocs.meta.status !== 'ok' || ocs.meta.statuscode !== 200 || !('data' in ocs)) return done('invalid');
+      done(null,ocs.data);
+    }
+    function inspect(response) {
+      if (ended) return;
+      if (response.redirected !== false || response.url !== url) return done('blocked');
+      if (denied(response.status)) return done('auth');
+      if (response.status !== 200) return done('offline');
+      return response.text().then(parse);
+    }
+    try { env.fetch(url, options).then(inspect).catch(function() { done('offline'); }); }
+    catch (ignore) { done('offline'); }
+  }
+  function open(done) {
+    if (auth || closed || active.length) return done('blocked');
+    if (!valid(base)) return done('invalid');
+    requestOCS('GET', caps, function(error, data) {
+      verified = !error && compatible(data);
+      done(error || (verified ? 'verified' : 'unsupported'));
+    });
+  }
+  return {open:open, close:close, interrupt:interrupt, authorize:authorize, get:privateGet, change:change};
+};

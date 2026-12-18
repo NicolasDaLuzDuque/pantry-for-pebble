@@ -1,0 +1,51 @@
+{
+  "name": "pantry-for-pebble",
+  "version": "0.7.2",
+  "private": true,
+  "author": "Pantry for Pebble contributors",
+  "scripts": {
+    "test": "node --test tests/*.test.js",
+    "test:bundle": "BUNDLE=1 node --test tests/*.test.js"
+  },
+  "pebble": {
+    "displayName": "Pantry for Pebble",
+    "uuid": "a4ad7e26-caac-44ff-82b5-6115509b0424",
+    "sdkVersion": "3",
+    "targetPlatforms": [
+      "emery"
+    ],
+    "watchapp": {
+      "watchface": false
+    },
+    "enableMultiJS": true,
+    "messageKeys": [
+      "Op",
+      "Seq",
+      "Token",
+      "State",
+      "Store",
+      "Group",
+      "Title",
+      "Qty",
+      "Progress",
+      "Hint",
+      "Buzz",
+      "Undo",
+      "Action",
+      "Rows",
+      "Ref",
+      "Notice"
+    ],
+    "resources": {
+      "media": []
+    },
+    "manifestVersion": 2,
+    "configPage": "settings.html",
+    "usesPermissions": [
+      "Internet"
+    ],
+    "capabilities": [
+      "configurable"
+    ]
+  }
+}

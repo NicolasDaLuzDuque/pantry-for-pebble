@@ -1,0 +1,6 @@
+/build/
+/.lock-waf*
+/node_modules/
+/dist/
+*.pbw
+__pycache__/

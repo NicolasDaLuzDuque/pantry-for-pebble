@@ -1,0 +1,830 @@
+#include <pebble.h>
+#include "control.h"
+
+static Window *window;
+static Layer *layer;
+static bool painted, held_in_queue;
+// Positive = discarded write count; a lost refresh has no pending names.
+enum { LOST_REFRESH = -1 };
+static int lost_count;
+static uint32_t sync_sent;
+static char sync_focus[58];
+static void send_request(void *ctx);
+static AppTimer *timer, *expiry, *feedback_timer, *hold_timer, *guard_timer;
+static struct { char store[41], group[41], title[49], qty[41], progress[41]; } card;
+#include "aisle.h"
+
+// Freeze the newest addition for the menu's Undo row. The displayed
+// label isn't authority, and may match an earlier confirmed pick.
+static struct {
+  enum { CLOSED, ASK, DEFER, UNDOING } phase;
+  Row target;
+  char action[49];
+  bool uncertain;
+} undo_pick;
+static void guard_select(void);
+
+// Positions change synchronously; the short animation is presentation only.
+static struct { AppTimer *timer; int bar,scroll,frame; } slide;
+static void settle(void) {
+  if (slide.timer) app_timer_cancel(slide.timer);
+  memset(&slide,0,sizeof slide);
+}
+static void frame(void *ctx) {
+  slide.timer=NULL;
+  if (++slide.frame<5) slide.timer=app_timer_register(24,frame,NULL);
+  if (!slide.timer) settle();
+  layer_mark_dirty(layer);
+}
+static int offset(int distance) { return distance*(5-slide.frame)/5; }
+static void move_focus(int next,int step) {
+  settle();
+  int ids[3], n=visible(ids), from=0, to=-1;
+  for (int i=0;i<n;i++) {
+    if (ids[i]==focus()) from=i;
+    if (ids[i]==next) to=i;
+  }
+  if (to>=0) slide.bar=(from-to)*44;
+  else if (n==3 && ((step>0 && next>ids[2]) || (step<0 && next<ids[0]))) {
+    aisle.top=step>0 ? ids[1] : next;
+    slide.scroll=step*44;
+  } else aisle.top=-1;
+  aisle.pos=next;
+  painted=false;
+  frame(NULL);
+}
+
+static void line(GContext *ctx, int y, int h, const char *text, const char *font, GColor color) {
+  graphics_context_set_text_color(ctx, color);
+  graphics_draw_text(ctx, text, fonts_get_system_font(font), GRect(6,y,188,h),
+                     GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
+}
+static void band(GContext *ctx, int y, int h, GColor color) {
+  graphics_context_set_fill_color(ctx, color);
+  graphics_fill_rect(ctx, GRect(0,y,200,h), 0, GCornerNone);
+}
+static void cell(GContext *ctx, int x, int y, int w, int h, const char *s, const char *font, GColor color, bool right) {
+  graphics_context_set_text_color(ctx,color);
+  graphics_draw_text(ctx,s,fonts_get_system_font(font),GRect(x,y,w,h),GTextOverflowModeTrailingEllipsis,
+                     right ? GTextAlignmentRight : GTextAlignmentLeft,NULL);
+}
+// Measure an unwrapped line: byte counts don't predict rendered widths.
+static int text_width(const char *s, const char *font) {
+  return graphics_text_layout_get_content_size(s,fonts_get_system_font(font),GRect(0,0,1200,48),
+                                               GTextOverflowModeTrailingEllipsis,GTextAlignmentLeft).w;
+}
+static bool list_page(void) { return is("item") || is("cart"); }
+static bool paging(void) {
+  return list_page() && ui.request && (!strcmp(ui.request,"next") || !strcmp(ui.request,"prev"));
+}
+static bool viewing(void) { return snapshot() && !ui.edit && !ui.demo; }
+static void view_help(GContext *ctx) {
+  const char *font=FONT_KEY_GOTHIC_18_BOLD;
+  band(ctx,188,40,GColorDarkGray);
+  // The wire carries no reason for a withheld action. Do not claim a
+  // particular change or suggest that refreshing can renew permission.
+  line(ctx,186,22,"Trip changed or locked",font,GColorYellow);
+  line(ctx,205,22,"Check phone; reconnect",font,GColorWhite);
+}
+static const char *update_note, *update_detail;
+static void draw_update(GContext *ctx) {
+  const char *font=FONT_KEY_GOTHIC_18_BOLD;
+  band(ctx,188,40,GColorYellow);
+  line(ctx,186,22,update_note,font,GColorBlack);
+  line(ctx,205,22,update_detail,font,GColorBlack);
+}
+static void draw_aisle(GContext *ctx) {
+  const char *small=FONT_KEY_GOTHIC_18_BOLD, *medium=FONT_KEY_GOTHIC_24_BOLD;
+  int indices[3], n=visible(indices);
+  int bar=0, shift=offset(slide.scroll);
+  if (abs(offset(slide.bar))>21 || abs(shift)>21) painted=false;
+  for (int i=0;i<n;i++) {
+    band(ctx,53+44*i+shift,1,GColorDarkGray);
+    if (indices[i]==focus()) bar=53+44*i+offset(slide.bar);
+  }
+  if (n) band(ctx,bar,44,GColorWhite);
+  for (int i=0;i<n;i++) {
+    Row *r=&aisle.rows[indices[i]];
+    int y=53+44*i+shift;
+    bool active=abs(y-bar)<22;
+    int w=r->qty[0]?128:190;
+    if (!same_run(indices[i],focus())) {
+      cell(ctx,5,y,w,22,r->title,small,active?GColorBlack:GColorWhite,false);
+      cell(ctx,5,y+22,w,22,r->group,small,active?GColorDarkGreen:GColorCyan,false);
+    } else {
+      bool wide=text_width(r->title,medium)>w;
+      cell(ctx,5,y+(wide?0:6),w,wide?43:31,r->title,wide?small:medium,active?GColorBlack:GColorWhite,false);
+    }
+    if (r->qty[0]) {
+      bool wrap=text_width(r->qty,small)>60;
+      cell(ctx,135,y+(wrap?0:10),60,wrap?43:22,r->qty,small,active?GColorDarkGreen:GColorWhite,true);
+    }
+  }
+  // Mask any scrolling text that passes the list bounds.
+  band(ctx,0,53,GColorBlack);
+  band(ctx,185,43,GColorBlack);
+  char position[32];
+  if (is("cart")) snprintf(position,sizeof position,"Cart %lu/%lu",
+    (unsigned long)((aisle.cart_start+focus())%aisle.total+1),(unsigned long)aisle.total);
+  cell(ctx,5,0,94,22,is("cart") ? aisle.rows[focus()].store : card.store,small,GColorYellow,false);
+  cell(ctx,100,0,95,22,is("cart") ? position : card.progress,small,GColorYellow,true);
+  cell(ctx,5,22,ui.edit ? 190 : ui.demo ? 138 : 101,28,n ? aisle.rows[focus()].group : "Finishing...",medium,GColorCyan,false);
+  if (!n) line(ctx,93,66,"Waiting for cart...",medium,GColorWhite);
+  if (!ui.edit) cell(ctx,ui.demo ? 144 : 107,27,ui.demo ? 51 : 88,22,
+                     ui.demo ? "DEMO" : "View only",small,GColorWhite,true);
+  if (waiting) {
+    char banner[60], count[20];
+    snprintf(banner,sizeof banner,is("cart") ? "Returning %s" : "Adding %s",pending_rows[waiting-1].title);
+    snprintf(count,sizeof count,"%d pending%s",waiting,edge ? " - edge" : waiting==3 ? " - wait" : "");
+    band(ctx,188,40,GColorYellow);
+    line(ctx,186,22,confirmation[0] ? confirmation : banner,small,GColorBlack);
+    line(ctx,205,22,count,small,GColorBlack);
+    return;
+  }
+  if (update_note) { draw_update(ctx); return; }
+  if (confirmation[0]) {
+    band(ctx,188,40,GColorGreen);
+    line(ctx,196,24,confirmation,small,GColorBlack);
+    return;
+  }
+  if (viewing()) { view_help(ctx); return; }
+  band(ctx,188,40,GColorDarkGray);
+  const char *hint=!is("cart") ? "Select to add" :
+                   aisle.rows[focus()].blocked ? "Cannot return" : "Select to return";
+  line(ctx,196,24,hint,small,GColorWhite);
+}
+static const char *status(void) {
+  if (writing()) return !strcmp(ui.request,"undo") ? "Undoing..." : "Adding...";
+  if (ui.request) return "Loading...";
+  if (is("solo")) return "Solo trip only";
+  if (is("conflict")) return "Cart changed";
+  if (is("unknown")) return "Verify cart";
+  if (is("setup")) return "Phone setup";
+  if (is("none")) return "No live trip";
+  if (is("auth")) return "Access denied";
+  if (is("closed")) return "Trip closed";
+  if (is("replaced")) return "Trip changed";
+  if (is("expired")) return "Session expired";
+  if (is("invalid")) return "Invalid reply";
+  if (is("offline")) return "Network error";
+  if (is("lost")) return "Phone offline";
+  if (is("timeout")) return "Timed out";
+  if (is("blocked")) return "Request blocked";
+  if (is("busy")) return "Phone busy";
+  return "Refresh needed";
+}
+static void draw(Layer *self, GContext *ctx) {
+  painted=true;
+  const char *small = FONT_KEY_GOTHIC_18_BOLD, *medium = FONT_KEY_GOTHIC_24_BOLD;
+  const char *large = FONT_KEY_GOTHIC_28_BOLD;
+  band(ctx, 0, 228, GColorBlack);
+  if (undo_pick.phase==DEFER || undo_pick.phase==UNDOING) {
+    line(ctx,10,33,undo_pick.phase==DEFER ? "Undo requested" : "Undoing...",medium,GColorYellow);
+    band(ctx,57,102,GColorWhite);
+    line(ctx,62,93,undo_pick.target.title,medium,GColorBlack);
+    line(ctx,179,42,undo_pick.phase==DEFER ? "Waiting for add" : "Waiting for cart",small,GColorYellow);
+    return;
+  }
+
+  if (!ui.request && (prompting() || approved())) {
+    bool shopping = is("confirmCart") || is("approvedCart");
+    line(ctx, 0, 22, shopping ? "Cart access" : "View only", small, GColorYellow);
+    line(ctx, 21, 22, shopping ? "Add, return and undo" : "No cart changes", small, GColorWhite);
+    line(ctx, 43, 32, prompting() ? "Compare code" : "Approved", medium, GColorWhite);
+    band(ctx, 79, 45, GColorWhite);
+    line(ctx, 82, 40, ui.label, large, GColorBlack);
+    line(ctx, 132, 26, prompting() ? "Only if phone matches" : "Continue on phone", small, GColorWhite);
+    if (prompting()) line(ctx, 154, 34, "Select: approve", medium, GColorCyan);
+    line(ctx, 198, 24, "Back: cancel", small, GColorWhite);
+    return;
+  }
+  if (ui.menu) {
+    line(ctx, 2, 32, ui.demo ? "PANTRY   /   DEMO" : viewing() ? "View only" : "Pantry", medium, GColorYellow);
+    for (int i = 0; i < menu_rows(); i++) {
+      int y = 38 + i * 37;
+      if (i == ui.line) band(ctx, y, 36, GColorWhite);
+      bool wide = strlen(row(i)) > 16;
+      if (i && waiting) {
+        cell(ctx,5,y+5,135,24,row(i),small,i==ui.line?GColorBlack:GColorWhite,false);
+        cell(ctx,142,y+5,53,24,"Wait",small,i==ui.line?GColorDarkGreen:GColorYellow,true);
+      } else if (!i && ui.offer[0] && undo_pick.target.qty[0]) {
+        cell(ctx,5,y+5,128,24,row(i),small,i==ui.line?GColorBlack:GColorWhite,false);
+        cell(ctx,135,y+5,60,24,undo_pick.target.qty,small,i==ui.line?GColorDarkGreen:GColorCyan,true);
+      } else line(ctx, y+(wide ? 5 : 1), wide ? 23 : 32, row(i), wide ? small : medium, i == ui.line ? GColorBlack : GColorWhite);
+    }
+    if (menu_rows()==4) line(ctx, 198, 24, "Back: return", small, GColorWhite);
+    return;
+  }
+  if (stopped) {
+    band(ctx,0,34,GColorRed);
+    line(ctx,1,31,undo_pick.uncertain ? "Undo uncertain" : "Queue stopped",medium,GColorWhite);
+    line(ctx,37,23,ui.request ? "Check cart on phone" : status(),small,GColorYellow);
+    for (int i=0;i<stopped;i++) line(ctx,65+40*i,36,pending_rows[i].title,medium,GColorWhite);
+    line(ctx,196,24,lost_count && timer ? "Checking cart..." : "Select: refresh",small,GColorCyan);
+    return;
+  }
+  if (waiting || paging()) { draw_aisle(ctx); return; }
+  const char *pending = pending_name(card.title);
+  if (pending) {
+    line(ctx, 3, 24, "Cart", small, GColorYellow);
+    line(ctx, 29, 39, status(), large, GColorCyan);
+    band(ctx, 78, 123, GColorWhite);
+    bool wide = strlen(pending) > 14;
+    line(ctx, wide ? 83 : 110, wide ? 112 : 76, pending, wide ? medium : large, GColorBlack);
+    return;
+  }
+  if (ui.request || !snapshot()) {
+    bool setup = is("setup") && !ui.request;
+    line(ctx, 6, 28, ui.demo ? "PANTRY   /   DEMO" : is("conflict") ? "View only" : "Pantry", small, GColorYellow);
+    line(ctx, 46, 61, status(), large, GColorWhite);
+    const char *help = setup ? "Open Pantry settings in the Pebble app" :
+      is("unknown") ? "Check phone. Do not retry." :
+      is("conflict") ? "Check phone; reconnect" :
+      is("solo") || is("replaced") ? "Reconnect in settings" :
+      is("none") || is("closed") ? "Start a trip on phone" :
+      is("auth") || is("expired") ? "Check phone settings" : "Select: refresh";
+    if (!ui.request) {
+      line(ctx, 110, 63, help, medium, GColorWhite);
+      line(ctx, 192, 26, setup ? "Back: offline demo" : "Back: menu", small, GColorCyan);
+    }
+    return;
+  }
+  if (list_page()) { draw_aisle(ctx); return; }
+  char heading[64];
+  snprintf(heading, sizeof heading, "%s%s", ui.demo ? "DEMO  /  " : "", card.progress[0] ? card.progress : "Cart");
+  if (viewing()) {
+    cell(ctx,5,0,90,22,"View only",small,GColorYellow,false);
+    cell(ctx,100,0,95,22,heading,small,GColorYellow,true);
+  } else line(ctx, 0, 23, heading, small, GColorYellow);
+  line(ctx, 20, 32, card.store, medium, GColorWhite);
+  band(ctx, 54, 144, GColorWhite);
+  line(ctx, 54, 23, card.group, small, GColorDarkGreen);
+  bool long_title = strlen(card.title) > 14;
+  line(ctx, long_title ? 76 : 94, long_title ? 83 : 63, card.title, long_title ? medium : large, GColorBlack);
+  line(ctx, 161, 33, card.qty, medium, GColorDarkGreen);
+  if (update_note) { draw_update(ctx); return; }
+  if (viewing()) { view_help(ctx); return; }
+  if (confirmation[0]) {
+    band(ctx,198,30,GColorGreen);
+    line(ctx,200,23,confirmation,small,GColorBlack);
+  } else {
+    const char *hint = eligible() ? "Back: undo / menu" :
+      (ui.demo || ui.edit) && is("item") ? "Select: collect   Back: menu" : "Select: refresh   Back: menu";
+    line(ctx,200,23,hint,small,GColorWhite);
+  }
+}
+
+static void reset_timers(void) {
+  if (timer) app_timer_cancel(timer);
+  if (expiry) app_timer_cancel(expiry);
+  if (feedback_timer) app_timer_cancel(feedback_timer);
+  timer = expiry = feedback_timer = NULL;
+  update_note=NULL;
+}
+static void clear(void) {
+  settle();
+  painted=false; edge=false;
+  reset_timers();
+  memset(&card, 0, sizeof card);
+  layer_mark_dirty(layer);
+}
+static void stop(const char *state) {
+  if (undo_pick.phase!=CLOSED && !waiting) {
+    // The add succeeded. A replacement, failure or lost undo reply cannot
+    // authorize any retry, even after the connection comes back.
+    undo_pick.uncertain=undo_pick.phase==UNDOING;
+    pending_rows[0]=undo_pick.target;
+    stopped=1;
+    state="unknown";
+  }
+  undo_pick.phase=CLOSED;
+  if (waiting) { stopped=waiting; waiting=0; state="unknown"; }
+  clear();
+  reset_page(writing() ? "unknown" : state);
+  if (ui.exit) window_stack_pop_all(false);
+}
+// Only a delivery failure schedules this read. Retain the warning and
+// names, not the queue or its authority. One attempt per link event.
+static void retry_read(void *ctx) {
+  timer=NULL;
+  // Don't pull a user away from Disconnect or Exit under their finger.
+  if (!lost_count || ui.request || ui.menu) return;
+  clear();
+  sync_now();
+  send_request(NULL);
+}
+static void schedule_read(void) {
+  if (!ui.request && !timer) timer=app_timer_register(1200,retry_read,NULL);
+  layer_mark_dirty(layer);
+}
+static void lost(const char *state,bool online) {
+  bool refresh=ui.request && !strcmp(ui.request,"sync");
+  bool retry=!lost_count && ui.edit && (refresh || waiting || writing() || undo_pick.phase!=CLOSED);
+  if (ui.edit && list_page()) strcpy(sync_focus,aisle.rows[focus()].ref);
+  if (retry && !refresh && !waiting && undo_pick.phase==CLOSED) {
+    // Ordinary named Undo, outside a pending-pick request.
+    snprintf(pending_rows[0].title,sizeof pending_rows[0].title,"%.48s",ui.undo+sizeof("Undo ")-1);
+    stopped=1;
+    undo_pick.uncertain=true;
+  }
+  stop(state);
+  if (retry) {
+    lost_count=refresh ? LOST_REFRESH : stopped;
+    if (online) schedule_read();
+  }
+}
+static void timeout(void *ctx) { timer = NULL; lost("timeout",true); }
+static void expire(void *ctx) { expiry = NULL; stop("expired"); }
+static uint32_t number(DictionaryIterator *it, uint32_t key) {
+  Tuple *t = dict_find(it, key);
+  if (!t || (t->type != TUPLE_UINT && t->type != TUPLE_INT)) return 0;
+  if (t->length == 1) return t->value->uint8;
+  if (t->length == 2) return t->value->uint16;
+  return t->length == 4 ? t->value->uint32 : 0;
+}
+static const char *field(DictionaryIterator *it, uint32_t key) {
+  Tuple *t = dict_find(it, key);
+  if (!t || t->type != TUPLE_CSTRING || !t->length) return "";
+  const char *bytes = (const char *)t->value;
+  return bytes[t->length - 1] || strlen(bytes)+1 != (size_t)t->length ? "" : bytes;
+}
+static void send_request(void *ctx) {
+  timer = NULL;
+  if (waiting) remember_check();
+  bool sync=!strcmp(ui.request,"sync");
+  if (sync && !lost_count && ui.edit && list_page()) strcpy(sync_focus,aisle.rows[focus()].ref);
+  DictionaryIterator *it;
+  if (app_message_outbox_begin(&it) != APP_MSG_OK ||
+      dict_write_cstring(it, MESSAGE_KEY_Op, ui.request) != DICT_OK ||
+      dict_write_uint32(it, MESSAGE_KEY_Seq, ui.seq) != DICT_OK ||
+      (sync && lost_count && dict_write_cstring(it,MESSAGE_KEY_Token,"recover") != DICT_OK) ||
+      (sync && sync_focus[0] && dict_write_cstring(it,MESSAGE_KEY_Ref,sync_focus) != DICT_OK) ||
+      (ui.token[0] && dict_write_cstring(it,MESSAGE_KEY_Token,ui.token) != DICT_OK) ||
+      (paging() && dict_write_cstring(it,MESSAGE_KEY_Ref,aisle.rows[focus()].ref) != DICT_OK) ||
+      (waiting && dict_write_cstring(it,MESSAGE_KEY_Ref,pending_rows[0].ref) != DICT_OK) ||
+      app_message_outbox_send() != APP_MSG_OK) {
+    lost("lost",true);
+    return;
+  }
+  sync_focus[0]=0;
+  sync_sent=sync ? ui.seq : 0;
+  // Allow the phone's single extra 18s GET-only pass, not another write.
+  timer = app_timer_register(writing() ? 67000 : sync ? 39000 : 4000, timeout, NULL);
+  if (!timer) lost("lost",true);
+}
+static void clear_feedback(void *ctx) {
+  feedback_timer = NULL;
+  update_note=NULL;
+  dismiss();
+  layer_mark_dirty(layer);
+}
+// Only called after the target's matching check acknowledgement. The normal
+// one-use Undo action identifies that confirmed check on the phone.
+static void send_pick_undo(void) {
+  if (!eligible() || strcmp(ui.undo+sizeof("Undo ")-1,undo_pick.target.title)) {
+    stop("unknown"); return;
+  }
+  strcpy(undo_pick.action,ui.token);
+  undo_pick.phase=UNDOING;
+  begin("undo");
+  painted=false;
+  reset_timers();
+  layer_mark_dirty(layer);
+  send_request(NULL);
+}
+// Discard the warning only on a validated snapshot or session teardown.
+// A reply with the expected sequence alone proves neither.
+static void finish_recovery(void) {
+  lost_count=stopped=0;
+  sync_focus[0]=0;
+  undo_pick.uncertain=false;
+  memset(pending_rows,0,sizeof pending_rows);
+}
+static bool session_ended(const char *state) {
+  return !strcmp(state,"setup") || !strcmp(state,"expired") || !strcmp(state,"auth") ||
+         !strcmp(state,"blocked") || !strcmp(state,"solo") || !strcmp(state,"replaced") || !strcmp(state,"closed");
+}
+// PKJS sends just State on reset/ready/sample, plus Hint and Token for
+// approvals. A partial reply without a usable Seq is not a replacement.
+static bool exact_fields(DictionaryIterator *it,int count) {
+  for (Tuple *t=dict_read_first(it);t;t=dict_read_next(it)) if (--count<0) return false;
+  return count==0;
+}
+static void receive(DictionaryIterator *it, void *ctx) {
+  uint32_t seq = number(it, MESSAGE_KEY_Seq);
+  const char *state = field(it, MESSAGE_KEY_State);
+  if (!seq) {
+    // Only an actual link event can initiate a read here, never a
+    // malformed sequence or an authorization replacement.
+    bool bare = exact_fields(it,1);
+    bool ready = bare && !strcmp(state,"ready");
+    // A ready event can beat the 850 ms startup delay, or arrive while
+    // the phone is already reading. Never orphan the matching reply.
+    if (ready && ui.request && ui.seq==sync_sent) return;
+    if (ready && (writing() || (ui.edit && (waiting || undo_pick.phase!=CLOSED)))) {
+      lost("lost",true);
+      return;
+    }
+    if (waiting || undo_pick.phase!=CLOSED) { stop("unknown"); return; }
+    bool recovering=lost_count || stopped || (ui.request && !strcmp(ui.request,"sync"));
+    if (!strcmp(state,"confirm") || !strcmp(state,"confirmCart")) {
+      // confirm validates both fields before changing ui. Do not discard
+      // names, cancel the pending read or arm expiry for a bad prompt.
+      if (stopping()) return;
+      if (!exact_fields(it,3) || !confirm(field(it,MESSAGE_KEY_Hint),field(it,MESSAGE_KEY_Token))) {
+        if (!recovering) stop("invalid");
+        return;
+      }
+      finish_recovery();
+      clear();
+      if (!strcmp(state,"confirmCart")) strcpy(ui.state,"confirmCart");
+      expiry = app_timer_register(120000,expire,NULL);
+      if (!expiry) stop("expired");
+      return;
+    }
+    if (!bare && recovering) return;
+    if (lost_count || stopped) {
+      if (ready && lost_count) { schedule_read(); return; }
+      if (!session_ended(state) && strcmp(state,"sample")) return;
+      finish_recovery();
+      if (session_ended(state)) { stop(state); return; }
+    }
+    if (!strcmp(state,"setup") || !strcmp(state,"expired") || !strcmp(state,"sample")) sync_focus[0]=0;
+    if (!notice(state,field(it,MESSAGE_KEY_Token))) return;
+    clear();
+    if (ui.exit) window_stack_pop_all(false);
+    else if (ui.request) send_request(NULL);
+    return;
+  }
+  bool demo = !strcmp(field(it,MESSAGE_KEY_Hint),"DEMO");
+  uint32_t ttl = number(it,MESSAGE_KEY_Token);
+  bool edit = !strcmp(field(it,MESSAGE_KEY_Hint),"EDIT");
+  if (writing() && seq==ui.seq && !dict_find(it,MESSAGE_KEY_Title) &&
+      !dict_find(it,MESSAGE_KEY_Action) && !dict_find(it,MESSAGE_KEY_Buzz)) {
+    // Do not turn definitive denials or validation failures into retries.
+    bool transient=!strcmp(state,"unknown") || !strcmp(state,"offline") || !strcmp(state,"timeout");
+    if (transient || !strcmp(state,"auth") || !strcmp(state,"invalid") || !strcmp(state,"expired") ||
+        !strcmp(state,"blocked") || !strcmp(state,"solo") || !strcmp(state,"replaced") || !strcmp(state,"closed")) {
+      if (transient) lost(state,false); // Wait for a new link event or manual refresh.
+      else stop(state);
+      reset_page(state);
+      return;
+    }
+  }
+  int discarded=0;
+  if (lost_count && ui.request && seq==ui.seq) {
+    discarded=lost_count;
+    if (session_ended(state)) { finish_recovery(); stop(state); return; }
+    if (!strcmp(state,"offline") || !strcmp(state,"timeout") || !strcmp(state,"unknown")) {
+      stop(state); return;
+    }
+    if (!ttl || ttl>600 || dict_find(it,MESSAGE_KEY_Undo) || dict_find(it,MESSAGE_KEY_Buzz) ||
+        dict_find(it,MESSAGE_KEY_Ref) ||
+        (edit ? strcmp(field(it,MESSAGE_KEY_Notice),"reconciled")!=0 :
+          (dict_find(it,MESSAGE_KEY_Hint) || dict_find(it,MESSAGE_KEY_Action) || dict_find(it,MESSAGE_KEY_Notice))) ||
+        (strcmp(state,"item") && strcmp(state,"cart") && strcmp(state,"done") &&
+         strcmp(state,"clear") && strcmp(state,"empty"))) { stop("invalid"); return; }
+  }
+  bool undoing=undo_pick.phase==UNDOING;
+  const char *note=NULL;
+  if (dict_find(it,MESSAGE_KEY_Notice) && ui.request && seq==ui.seq) {
+    const char *tag=field(it,MESSAGE_KEY_Notice);
+    bool sync=!strcmp(ui.request,"sync");
+    if (sync && !strcmp(tag,"changed")) note="Trip updated";
+    if (sync && !strcmp(tag,"online")) note="Back online";
+    if (writing() && !strcmp(tag,"unsent")) note="Changed: not sent";
+    if (writing() && !strcmp(tag,"skipped")) note="Not sent";
+    if ((writing() || sync) && !strcmp(tag,"reconciled")) note="Cart rechecked";
+    if (!note || !edit || !ttl || ttl>600 || dict_find(it,MESSAGE_KEY_Undo) ||
+        dict_find(it,MESSAGE_KEY_Buzz) || dict_find(it,MESSAGE_KEY_Ref) ||
+        (ui.token[0] && !strcmp(ui.token,field(it,MESSAGE_KEY_Action)))) { stop("invalid"); return; }
+  }
+  if (!note && undoing && seq==ui.seq && (demo!=ui.demo || edit!=ui.edit || strcmp(state,"item"))) {
+    stop("unknown"); return;
+  }
+  bool returning=waiting && is("cart");
+  if (waiting && seq==ui.seq && (demo!=ui.demo || edit!=ui.edit ||
+      (returning ? (strcmp(state,"cart") && strcmp(state,"empty")) :
+       (strcmp(state,"item") && strcmp(state,"done") && strcmp(state,"clear"))))) {
+    stop("unknown"); return;
+  }
+  Row cursor;
+  bool keep=waiting && waiting<aisle.count;
+  bool preserve=keep || undo_pick.phase==ASK;
+  bool armed=preserve && ui.held && ui.armed;
+  bool shown=preserve && painted;
+  char first_ref[58]="";
+  if (keep) {
+    cursor=aisle.rows[focus()];
+    if (aisle.top>=0) strcpy(first_ref,aisle.rows[aisle.top].ref);
+  }
+  if (!accept_page(seq,state,demo ? LOCAL_DEMO : edit ? EDIT_CART : READ_ONLY,ttl)) return;
+  clear();
+  if (ui.exit) { window_stack_pop_all(false); return; }
+  if (approved()) {
+    expiry = app_timer_register(120000,expire,NULL);
+    if (!expiry) stop("expired");
+    return;
+  }
+  if (!snapshot()) { if (waiting || undoing || note) stop("unknown"); return; }
+  if (!demo) {
+    expiry = app_timer_register(ttl * 1000, expire, NULL);
+    if (!expiry) { stop("expired"); return; }
+  }
+  snprintf(card.store,sizeof card.store,"%s",field(it,MESSAGE_KEY_Store));
+  snprintf(card.group,sizeof card.group,"%s",field(it,MESSAGE_KEY_Group));
+  snprintf(card.title,sizeof card.title,"%s",field(it,MESSAGE_KEY_Title));
+  snprintf(card.qty,sizeof card.qty,"%s",field(it,MESSAGE_KEY_Qty));
+  snprintf(card.progress,sizeof card.progress,"%s",field(it,MESSAGE_KEY_Progress));
+  if (!card.title[0] || (list_page() && !parse_rows(field(it,MESSAGE_KEY_Rows)))) { stop("invalid"); return; }
+  const char *name=field(it,MESSAGE_KEY_Undo);
+  bool buzz=number(it,MESSAGE_KEY_Buzz)==1;
+  bool verified=details(field(it,edit ? MESSAGE_KEY_Action : MESSAGE_KEY_Token),name,buzz);
+  if (note || discarded) {
+    // This is a new view, never a receipt. A release or queued operation
+    // from the old view cannot be carried across this boundary.
+    if (list_page()) {
+      const char *prior=waiting ? pending_rows[0].ref : undoing ? undo_pick.target.ref : NULL;
+      if ((edit && !ui.token[0]) || !card.store[0] ||
+          (prior && strncmp(prior,aisle.rows[aisle.pos].ref,strlen(prior)-8))) {
+        stop("invalid"); return;
+      }
+      if (keep) for (int i=0;i<aisle.count;i++) {
+        if (!strcmp(aisle.rows[i].ref,cursor.ref)) aisle.pos=i;
+      }
+    } else if (dict_find(it,MESSAGE_KEY_Rows) || dict_find(it,MESSAGE_KEY_Action) ||
+               strcmp(card.title,is("empty") ? "Cart empty" : is("done") ? "All collected" : "Store clear") ||
+               (!is("empty") && (!card.store[0] || !progress(0)))) { stop("invalid"); return; }
+    if (discarded) finish_recovery();
+    update_note=note;
+    update_detail=waiting>1 || discarded>1 ? "Queue cleared" : undo_pick.phase!=CLOSED ? "Check cart on phone" : "Check the list";
+    waiting=stopped=0;
+    undo_pick.phase=CLOSED;
+    ui.menu=false;ui.offer[0]=0;
+    ui.armed=ui.collected=false;
+    ui.debounce=true;
+    guard_select();
+    if (note) feedback_timer=app_timer_register(4000,clear_feedback,NULL);
+    return;
+  }
+  if (undoing) {
+    // A normal undo returns a new list window, not a check/return receipt.
+    if (!ui.token[0] || !strcmp(ui.token,undo_pick.action) || !strcmp(ui.token,sent.action) ||
+        dict_find(it,MESSAGE_KEY_Ref) || dict_find(it,MESSAGE_KEY_Undo) || dict_find(it,MESSAGE_KEY_Buzz) ||
+        locate(&undo_pick.target)!=aisle.pos || strcmp(sent.store,card.store) ||
+        aisle.total!=sent.remaining || aisle.collected!=sent.collected) {
+      stop("unknown"); return;
+    }
+    undo_pick.phase=CLOSED;
+    ui.debounce=true;
+    guard_select();
+    snprintf(confirmation,sizeof confirmation,"Undone %s",undo_pick.target.title);
+    feedback_timer=app_timer_register(FEEDBACK_MS,clear_feedback,NULL);
+    if (!feedback_timer) dismiss();
+    return;
+  }
+  if (returning) verified=buzz && cart() && ui.token[0] && (!*name || eligible());
+  if (waiting && (!verified || !reconciled(field(it,MESSAGE_KEY_Ref),name))) { stop("unknown"); return; }
+  if (waiting==1 && undo_pick.phase!=CLOSED) {
+    if (strcmp(undo_pick.target.ref,pending_rows[0].ref) ||
+        (!is("item") && (dict_find(it,MESSAGE_KEY_Rows) ||
+         strcmp(card.title,is("done") ? "All collected" : "Store clear")))) {
+      stop("unknown"); return;
+    }
+  }
+  if (returning) snprintf(confirmation,sizeof confirmation,"Returned %s",pending_rows[0].title);
+  if (keep) {
+    int restored=locate(&cursor);
+    if (restored<0) { stop("unknown"); return; }
+    aisle.pos=restored;
+    for (int i=0;i<aisle.count;i++) if (!strcmp(first_ref,aisle.rows[i].ref)) aisle.top=i;
+  }
+  if (preserve) {
+    // Same visible identity or the same frozen menu row, never a new page's arm.
+    painted=shown && !(ui.menu && waiting==1 && ui.line);
+    ui.armed=armed;
+  }
+  if (verified) {
+    if (waiting) {
+      for (int i=1;i<waiting;i++) pending_rows[i-1]=pending_rows[i];
+      waiting--;
+    }
+    if (waiting) {
+      vibes_short_pulse();
+      // Only an armed press on the exact unsent tail reserves it for
+      // local cancellation. Menu navigation and Back never drive a write.
+      if (waiting==1 && undo_pick.phase==ASK && !ui.line && armed && !strcmp(ui.held,"select")) return;
+      begin(returning ? "return" : "check");
+      if (undo_pick.phase==ASK) ui.menu=true;
+      ui.armed=armed;
+      reset_timers();
+      send_request(NULL);
+      return;
+    }
+    if (undo_pick.phase==DEFER) { send_pick_undo(); return; }
+    vibes_short_pulse();
+    feedback_timer = app_timer_register(FEEDBACK_MS,clear_feedback,NULL);
+    if (!feedback_timer) dismiss();
+  }
+  if ((demo || (edit && (list_page() || *field(it,MESSAGE_KEY_Undo)))) && !ui.token[0]) stop("invalid");
+}
+static void out_failed(DictionaryIterator *it, AppMessageResult reason, void *ctx) {
+  if (ui.request && number(it, MESSAGE_KEY_Seq) == ui.seq) lost("lost",true);
+}
+static void dropped(AppMessageResult reason, void *ctx) {
+  // An inbox drop has no sequence. It cannot identify a failed read.
+  // Leave the existing delay/deadline alone; out_failed is correlated.
+  if (lost_count || (ui.request && !strcmp(ui.request,"sync"))) return;
+  lost("lost",true);
+}
+static void connection(bool online) {
+  if (!online) { lost("lost",false); return; }
+  if (lost_count) { schedule_read(); return; }
+  if (ui.request && !strcmp(ui.request,"sync")) return;
+  if (stopping() || writing() || waiting || stopped || undo_pick.phase!=CLOSED) return;
+  clear();
+  sync_now();
+  // Wait briefly for PKJS ready. If its announcement is missed, sync anyway.
+  timer = app_timer_register(850,send_request,NULL);
+  if (!timer) stop("lost");
+}
+static void dispatch(void) {
+  settle();
+  painted=false;
+  if (!ui.request) { layer_mark_dirty(layer); return; }
+  if (lost_count && strcmp(ui.request,"sync")) finish_recovery();
+  if (!lost_count) { stopped=0; undo_pick.uncertain=false; }
+  if (strcmp(ui.request,"sync")) sync_focus[0]=0;
+  if (!strcmp(ui.request,"check") || !strcmp(ui.request,"return")) enqueue_focus();
+  if (waiting || writing()) {
+    reset_timers(); // Keep the selected title until the matching reply or reset.
+    layer_mark_dirty(layer);
+  } else clear();
+  send_request(NULL);
+}
+static void unlock(void *ctx) {
+  guard_timer = NULL;
+  rearm();
+}
+static void long_select(void *ctx) {
+  hold_timer = NULL;
+  if (held_in_queue) { ui.armed=false; return; }
+  if (held_select()) dispatch();
+}
+static void down(ClickRecognizerRef ref, void *ctx) {
+  const char *key = ctx;
+  if (ui.held) return;
+  held_in_queue=waiting!=0;
+  key_down(key);
+  if (undo_pick.phase==DEFER || undo_pick.phase==UNDOING) { ui.armed=false; return; }
+  if (ui.menu) {
+    // A disabled action cannot become armed when the last add replies.
+    ui.armed=painted && (strcmp(key,"select") || (!ui.debounce && !(waiting && ui.line)));
+    return;
+  }
+  // The new page may be in memory but not on the screen yet. Remember
+  // this down edge without letting its release act on an unseen row.
+  if (!painted && !(slide.timer && strcmp(key,"select"))) { ui.armed=false; return; }
+  if (strcmp(key,"select")) {
+    if (waiting && waiting<aisle.count) ui.armed=true;
+    return;
+  }
+  if (waiting) ui.armed = !ui.debounce && waiting<3 && waiting<aisle.count;
+  if (ui.armed) {
+    hold_timer = app_timer_register(HOLD_MS, long_select, NULL);
+    if (!hold_timer) ui.armed=false;
+  }
+}
+static void guard_select(void) {
+  if (guard_timer) app_timer_cancel(guard_timer);
+  guard_timer = app_timer_register(GUARD_MS, unlock, NULL);
+}
+static void answer_pick(bool confirm_pick) {
+  ui.menu=false;ui.offer[0]=0;
+  undo_pick.phase=CLOSED;
+  painted=false;
+  layer_mark_dirty(layer);
+  if (!confirm_pick) {
+    // Opening the menu allowed immediate Undo, not a second rapid add.
+    ui.debounce=guard_timer!=NULL;
+    return;
+  }
+  ui.debounce=true;
+  guard_select();
+  if (!waiting) { send_pick_undo(); return; }
+  int index=locate(&undo_pick.target);
+  if (index<0 || strcmp(pending_rows[waiting-1].ref,undo_pick.target.ref)) {
+    stop("unknown"); return;
+  }
+  if (waiting==1 && ui.request) { undo_pick.phase=DEFER; return; }
+  waiting--;
+  snprintf(confirmation,sizeof confirmation,"Canceled %s",undo_pick.target.title);
+  if (feedback_timer) app_timer_cancel(feedback_timer);
+  feedback_timer=app_timer_register(FEEDBACK_MS,clear_feedback,NULL);
+  if (!feedback_timer) dismiss();
+  aisle.pos=index;
+  edge=false;
+}
+static void up(ClickRecognizerRef ref, void *ctx) {
+  const char *key = ctx;
+  if (!ui.held || strcmp(ui.held, key)) return;
+  bool select = !strcmp(key, "select");
+  if (ui.menu && !select) {
+    if (ui.armed) {
+      move_menu(!strcmp(key,"down"));
+      painted=false;
+      layer_mark_dirty(layer);
+    }
+    ui.held=NULL; ui.armed=false;
+    return;
+  }
+  if (ui.menu && undo_pick.phase==ASK && !ui.line) {
+    bool accept=ui.armed;
+    ui.held=NULL; ui.armed=false;
+    if (accept) answer_pick(true);
+    return;
+  }
+  // All other rows use the ordinary menu dispatch once visibly enabled.
+  if (ui.menu && waiting) ui.armed=false;
+  if (ui.menu && ui.armed && undo_pick.phase==ASK) {
+    undo_pick.phase=CLOSED;
+    ui.offer[0]=0;
+  }
+  if (select && !ui.menu && is("cart") && (ui.edit || ui.demo) && aisle.rows[focus()].blocked) ui.armed=false;
+  if (!select && ui.armed && !ui.menu && list_page() && (!ui.request || waiting)) {
+    ui.held=NULL; ui.armed=false;
+    int step=!strcmp(key,"down") ? 1 : -1, next=neighbor(step);
+    edge=next<0;
+    if (next<0 && !waiting) {
+      settle();
+      begin(step>0 ? "next" : "prev");
+      send_request(NULL);
+    } else if (next>=0 && next!=focus()) move_focus(next,step);
+    layer_mark_dirty(layer);
+    return;
+  }
+  if (select && hold_timer) {
+    app_timer_cancel(hold_timer);
+    hold_timer = NULL;
+  }
+  bool enqueue=waiting && ui.armed && select;
+  bool acted = key_up(key);
+  if (enqueue) {
+    settle();
+    dismiss();
+    ui.armed=false; ui.debounce=true;
+    enqueue_focus();
+    painted=false;
+    layer_mark_dirty(layer);
+  }
+  // The SDK timer starts on release, not on a wall-clock second boundary.
+  if (select && ui.debounce) guard_select();
+  if (acted) dispatch();
+}
+static void back(ClickRecognizerRef ref, void *ctx) {
+  // Back is the SDK exception: raw subscriptions are not supported.
+  if (ui.held) return;
+  if (undo_pick.phase==ASK) { answer_pick(false); return; }
+  if (undo_pick.phase!=CLOSED) return;
+  if (waiting && is("item")) {
+    settle();
+    undo_pick.target=pending_rows[waiting-1];
+    undo_pick.phase=ASK;
+    snprintf(ui.offer,sizeof ui.offer,"Undo %s",undo_pick.target.title);
+    toggle_menu();
+    painted=false;
+    layer_mark_dirty(layer);
+    return;
+  }
+  if (ui.request) return;
+  press("back");
+  dispatch();
+}
+static void clicks(void *ctx) {
+  window_raw_click_subscribe(BUTTON_ID_UP, down, up, "up");
+  window_raw_click_subscribe(BUTTON_ID_DOWN, down, up, "down");
+  window_raw_click_subscribe(BUTTON_ID_SELECT, down, up, "select");
+  window_single_click_subscribe(BUTTON_ID_BACK, back);
+}
+int main(void) {
+  window = window_create();
+  layer = window_get_root_layer(window);
+  layer_set_update_proc(layer, draw);
+  window_set_click_config_provider(window, clicks);
+  window_stack_push(window, false);
+  app_message_register_inbox_received(receive);
+  app_message_register_inbox_dropped(dropped);
+  app_message_register_outbox_failed(out_failed);
+  if (app_message_open(2048, 192) == APP_MSG_OK) {
+    connection_service_subscribe((ConnectionHandlers){.pebble_app_connection_handler = connection});
+    connection(connection_service_peek_pebble_app_connection());
+  } else stop("lost");
+  app_event_loop();
+  connection_service_unsubscribe();
+  if (hold_timer) app_timer_cancel(hold_timer);
+  if (guard_timer) app_timer_cancel(guard_timer);
+  clear();
+  app_message_deregister_callbacks();
+  window_destroy(window);
+  return 0;
+}
