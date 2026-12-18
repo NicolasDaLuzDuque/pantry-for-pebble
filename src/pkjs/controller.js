@@ -1,7 +1,36 @@
 "use strict";
 var transport = require('./transport');
 var client = require('./client');
+// Live pilot: expose opt-in only. Ordinary sign-in never saves.
+var SAVED_SIGN_IN = true;
 module.exports = function controller(env, notify) {
+  var prefs = SAVED_SIGN_IN ? require('./remember')(env) : null;
+  var draft, draftTimer, expectedUser, removal;
+  function retireRemoval() {
+    if (removal) env.clearTimeout(removal.timer);
+    removal = null;
+  }
+  function prepareRemoval(ticket) {
+    if (used.length >= 128 || used.indexOf(ticket) >= 0) return 'blocked';
+    used.push(ticket);
+    retireRemoval();
+    var current = prefs.snapshot();
+    if (current === null) return 'blocked';
+    try {
+      var intent = {ticket:ticket,token:challenge(null,null).event,raw:current,since:now()};
+      intent.timer = env.setTimeout(function(){ if (intent === removal) retireRemoval(); },30000);
+      removal = intent;
+      return 'forget:'+intent.token;
+    } catch (ignore) { return 'blocked'; }
+  }
+  function discard() {
+    if (draftTimer !== undefined) env.clearTimeout(draftTimer);
+    draft = draftTimer = undefined;
+  }
+  function stageSave(msg) {
+    draft = {ticket:msg.ticket,label:msg.label,base:msg.base,login:msg.login,pass:msg.pass,since:now()};
+    var armed = draftTimer = env.setTimeout(function(){ if (armed === draftTimer) discard(); },120000);
+  }
   var deadline, overrun, editing, demo, port, gate, sessionEvent, reader, expiry, started, duration;
   function now() { return env.now ? env.now() : Date.now(); }
   function expired() {
@@ -30,6 +59,11 @@ module.exports = function controller(env, notify) {
         args.push(function(error,data) {
           if (active !== port || turn !== overrun) return;
           if (expired()) return done('expired');
+          if (!error && args[0] === '/ocs/v2.php/cloud/user') {
+            // Validate the canonical account before the first trip request.
+            if (expectedUser && (!data || data.id !== expectedUser)) return done('auth');
+            if (draft && data) draft.uid = data.id;
+          }
           // Let the reader validate denial and membership first, even if a
           // timer was suspended. Every next request is separately guarded.
           if (fn === active.change && (!error || error === 'timeout' || error === 'offline') && turn && turn()) return;
@@ -47,13 +81,15 @@ module.exports = function controller(env, notify) {
   }
   function reset() {
     var pending = gate && gate.pending;
+    retireRemoval();
+    discard();
     stopDeadline();
     if (expiry !== undefined) env.clearTimeout(expiry);
     expiry = undefined;
     if (reader) reader.close();
     else if (port) port.close();
     demo = editing = false;
-    reader = port = gate = sessionEvent = null;
+    reader = port = gate = sessionEvent = expectedUser = null;
     if (pending) pending('blocked');
   }
   // Non-secret freshness tag, not an authorization mechanism. The timestamp
@@ -95,7 +131,8 @@ module.exports = function controller(env, notify) {
     // existing deadline/operation guards. Never expose a grant or its scope.
     if (msg && msg.op === 'status') {
       if (!exact(msg,'op')) return reply('blocked');
-      return reply(expired() || demo ? 'none' : gate ? 'pending' : reader ? 'temporary' : 'none');
+      var status = expired() || demo ? 'none' : gate ? 'pending' : reader ? 'temporary' : 'none';
+      return reply(prefs && status !== 'pending' ? status+':'+prefs.read().state : status);
     }
     if (expired()) reset();
     if (exact(msg,'op') && (msg.op === 'sample' || msg.op === 'noTrip')) {
@@ -107,16 +144,46 @@ module.exports = function controller(env, notify) {
       reset(); notify({State:'setup'}); return reply('disconnected');
     }
     if (!msg || typeof msg.ticket !== 'string' || !/^[0-9a-f]{32}$/.test(msg.ticket)) return reply('blocked');
+    if (prefs && msg.op === 'prepareForget' && exact(msg,'op ticket')) return reply(prepareRemoval(msg.ticket));
+    if (removal && exact(msg,'op ticket token') && msg.ticket === removal.ticket && msg.token === removal.token &&
+        (msg.op === 'forget' || msg.op === 'cancelForget')) {
+      var intent = removal, elapsed = now()-intent.since;
+      retireRemoval();
+      if (msg.op === 'cancelForget') return reply('discarded');
+      if (!(elapsed >= 0 && elapsed < 30000)) return reply('blocked');
+      // Only a definite mismatch is inert. A successful or uncertain
+      // deletion must still end access and cancel outstanding requests.
+      var result = prefs.remove(intent.raw);
+      if (result === 'blocked') return reply(result);
+      reset();
+      notify({State:'setup'});
+      return reply(result);
+    }
+    if (prefs && draft && exact(msg,'label op ticket') && msg.ticket === draft.ticket && msg.label === draft.label) {
+      if (msg.op === 'discard') { discard(); return reply('discarded'); }
+      if (msg.op === 'remember') {
+        var age = now()-draft.since;
+        if (!(age >= 0 && age < 120000)) { discard(); return reply('blocked'); }
+        if (!draft.validated || deadline !== undefined) return reply('notReady');
+        var candidate = draft;
+        discard();
+        return reply(prefs.save(candidate));
+      }
+    }
     if (msg.op === 'abandon' && exact(msg,'op ticket') && gate && gate.ticket === msg.ticket) {
       reset(); notify({State:'setup'}); return reply('disconnected');
     }
     // A previous 'none' is not permission to replace a newer setup or trip.
-    var idle = exact(msg,'base edit idle op ticket') && msg.idle === true;
+    var saved = !!prefs && msg.saved === true && msg.idle === true &&
+      (exact(msg,'base idle op saved ticket') || (exact(msg,'base edit idle op saved ticket') && msg.edit === 'cart-v2'));
+    var idle = saved || (exact(msg,'base edit idle op ticket') && msg.idle === true);
     var cart = (idle || exact(msg,'base edit op ticket')) && msg.edit === 'cart-v2';
-    if (msg.op === 'verify' && (exact(msg,'base op ticket') || cart)) {
+    if (msg.op === 'verify' && (exact(msg,'base op ticket') || cart || saved)) {
       // Legacy forms may supersede an unfinished setup, never a live grant.
       if (reader && !demo) return reply('temporary');
       if (idle && gate) return reply('pending');
+      var selected = saved ? prefs.read().record : null;
+      if (saved && (!selected || msg.base !== selected.base)) return reply('blocked');
       if (used.length >= 128 || used.indexOf(msg.ticket) >= 0) return reply('blocked');
       used.push(msg.ticket);
       if (typeof env.btoa !== 'function' || typeof env.setTimeout !== 'function' ||
@@ -125,6 +192,7 @@ module.exports = function controller(env, notify) {
       notify({State:'setup'});
       try { gate = challenge(msg.base,msg.ticket); } catch (ignore) { return reply('blocked'); }
       gate.edit = cart;
+      gate.saved = selected;
       port = transport(env,gate.base,gate.edit);
       gate.pending = reply;
       return port.open(function(state) {
@@ -138,18 +206,37 @@ module.exports = function controller(env, notify) {
     }
     if (!gate || gate.ticket !== msg.ticket || gate.label !== msg.label || gate.base !== msg.base)
       return reply('blocked');
-    if (msg.op === 'proceed' && (gate.edit ? (exact(msg,'base edit label op ticket') && msg.edit === 'cart-v2') :
-        exact(msg,'base label op ticket'))) {
+    var fields = (gate.edit ? 'base edit' : 'base') + ' label op' + (gate.saved ? ' saved' : '') + ' ticket';
+    if (msg.op === 'proceed' && exact(msg,fields) && (!gate.saved || msg.saved === true) &&
+        (!gate.edit || msg.edit === 'cart-v2')) {
       if (gate.phase === 'confirm') return reply('waiting');
       if (gate.phase !== 'approved') return reply('blocked');
       gate.phase = 'allowed';
       return reply(gate.edit?'allowedEdit':'allowed');
     }
-    if (msg.op === 'connect' && (gate.edit ?
-        (exact(msg,'base consent editConsent label login op pass returns ticket') && msg.editConsent === true && msg.returns === true) :
-        exact(msg,'base consent label login op pass ticket')) &&
-        gate.phase === 'allowed' && msg.consent === true) {
-      if (!port.authorize(msg)) { reset(); notify({State:'setup'}); return reply('blocked'); }
+    var optIn = prefs && !gate.saved && gate.edit && msg.remember === true &&
+      exact(msg,'base consent editConsent label login op pass remember returns ticket');
+    var handoff = gate.saved ? msg.op === 'restore' && exact(msg,gate.edit ?
+      'base consent editConsent label op returns ticket' : 'base consent label op ticket') :
+      msg.op === 'connect' && (optIn || exact(msg,gate.edit ? 'base consent editConsent label login op pass returns ticket' :
+        'base consent label login op pass ticket'));
+    if (handoff && gate.phase === 'allowed' && msg.consent === true &&
+        (!gate.edit || (msg.editConsent === true && msg.returns === true))) {
+      var input = msg;
+      if (gate.saved) {
+        // Never attach credentials to the original bridge object. Re-read
+        // the exact selected record after approval, never alias by address.
+        var stored = prefs.read().record;
+        if (!stored || JSON.stringify(stored) !== JSON.stringify(gate.saved)) {
+          reset(); notify({State:'setup'}); return reply('blocked');
+        }
+        expectedUser = stored.uid;
+        input = {base:stored.base,login:stored.login,pass:stored.pass,consent:true,
+          editConsent:gate.edit,returns:gate.edit};
+      }
+      if ((optIn && prefs.read().state !== 'empty') || !port.authorize(input)) { reset(); notify({State:'setup'}); return reply('blocked'); }
+      retireRemoval();
+      if (optIn) stageSave(msg);
       // Back may be in transit when the phone finishes connecting. Retain
       // only this event identifier, not the preflight or submitted fields.
       editing = gate.edit;
@@ -158,8 +245,7 @@ module.exports = function controller(env, notify) {
       arm(600000);
       reader = editing ? require('./editor')(bound(port),function(){return challenge(null,null).event;},nextToken) : client(bound(port),null,nextToken);
       var event = sessionEvent;
-      reply('linked');
-      if (event === sessionEvent) notify({State:'linked',Token:event});
+      if (reply('linked') !== false && event === sessionEvent) notify({State:'linked',Token:event});
     } else reply('blocked');
   }
   function watch(op, reply, token, ref) {
@@ -184,6 +270,7 @@ module.exports = function controller(env, notify) {
     // Supersede even an in-flight precheck before starting a fresh read.
     var lost = editing && op === 'sync' && token === 'recover';
     if (lost) {
+      discard();
       stopDeadline();
       var malformed = reader.interrupt(ref);
       if (!port.interrupt()) { reset(); return reply({State:'blocked'}); }
@@ -192,6 +279,7 @@ module.exports = function controller(env, notify) {
     var editRequest = editing && (op === 'check' || op === 'undo' || op === 'return');
     var submitted = false, recovering = false;
     function transient(state) {
+      discard();
       stopDeadline();
       if (expired()) return deliver({State:'expired'});
       var invalid = reader.interrupt(null,editRequest && !submitted);
@@ -223,6 +311,12 @@ module.exports = function controller(env, notify) {
     if ((!demo && op === 'sync') || editRequest) budget(editRequest);
     if (!editing && !demo && (op === 'check' || op === 'undo' || op === 'return')) return reply({State:'stale'});
     function deliver(page) {
+      // Validation requires the full, authenticated, scoped edit snapshot.
+      // Only a separate deliberate phone action can commit the draft.
+      if (draft) {
+        if (op === 'sync' && page.Title && page.Hint === 'EDIT' && draft.uid) draft.validated = true;
+        else discard();
+      }
       if (editing && (page.State === 'offline' || page.State === 'timeout') && !recovering)
         return transient(page.State);
       stopDeadline();

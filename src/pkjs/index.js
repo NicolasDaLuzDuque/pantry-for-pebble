@@ -7,7 +7,11 @@ var app = require('./controller')(env,report);
 Pebble.addEventListener('ready',function(){ report({State:'ready'}); });
 Pebble.addEventListener('configmessage',function(event){
   if (!event || typeof event.respond !== 'function') return;
-  app.config(event.data,function(status){ event.respond(status); });
+  // A dismissed page may reject its final response synchronously. Do not
+  // let that interrupt cancellation or echo a bridge exception into logs.
+  app.config(event.data,function(status){
+    try { event.respond(status); } catch (ignore) { return false; }
+  });
 });
 Pebble.addEventListener('appmessage',function(event){
   var msg = event.payload;

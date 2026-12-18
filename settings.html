@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-l6hV0+/z1Dw4LjIHrKqUWPckJpwnWJ5gtb0vQ0c9c10='; style-src 'sha256-k26OW08gzI+DEOv70morZNiRAZpmRd5iA/QXsWJFHHE='; base-uri 'none'; form-action 'none'; frame-src 'none'; connect-src 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-sFBEhcmnND5zBPfyT42d1EJDjCC9mfgPFliFIQfh8LY='; style-src 'sha256-1o5/WQEo6LWInhxrkApfwfgisuIDChHjjULHAhGintQ='; base-uri 'none'; form-action 'none'; frame-src 'none'; connect-src 'none'">
 <title>Pantry · Connect Nextcloud</title>
 <style>
 :root {
@@ -53,6 +53,8 @@ button:disabled, input:disabled {
 #disconnect { width:auto; padding:.55rem .65rem; font-size:.9375rem; }
 #disconnect:enabled { color:var(--primary); background:var(--canvas); border-color:var(--disabled); }
 #check { margin-top:.75rem; }
+.secondary { margin-top:.75rem; color:var(--primary); background:var(--canvas); }
+#privacy { margin-top:1rem; }
 #check:enabled { color:var(--primary); background:var(--canvas); }
 button:enabled { cursor:pointer; }
 button:enabled:hover { text-decoration:underline; }
@@ -79,10 +81,17 @@ fieldset { min-width:0; border:0; padding:0; margin:0; }
 <h1 id="title" tabindex="-1">Connect Nextcloud</h1>
 <p id="status" role="status" tabindex="-1">Waiting for Pebble…</p>
 <section id="server">
+<p class="safety"><strong>LIVE PILOT:</strong> Saved sign-in is not verified on Android. This is not production-ready. Use a limited account.</p>
 <p>Keep Pantry open on your watch.</p>
 <label for="base">Nextcloud address</label>
 <input id="base" inputmode="url" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="384" placeholder="https://cloud.example.org">
 <p class="hint">Include the installation path, without a final slash.</p>
+<div id="savedOptions" hidden>
+<p class="scope">Enter the exact saved address. Approve a fresh code within 2 minutes. Viewing cannot change your trip.</p>
+<button id="use" disabled>Use saved sign-in · View trip</button>
+<button class="secondary" id="shop" disabled>Shop with saved sign-in</button>
+<p class="hint">Or sign in separately below. This won’t change your saved sign-in.</p>
+</div>
 <p class="scope">Have your app password ready. You have 2 minutes to sign in from the moment you tap <strong>Check address</strong>.</p>
 <button id="verify" disabled>Check address</button>
 </section>
@@ -90,7 +99,8 @@ fieldset { min-width:0; border:0; padding:0; margin:0; }
 <section hidden id="approval">
 <p>Check the address above and compare this code with your watch.</p>
 <strong id="code" dir="ltr"></strong>
-<p class="scope"><strong>Cart access</strong> lets Pantry read your account ID and trip, add items, return selected cart items and undo your last watch addition.</p>
+<p class="scope" id="viewScope" hidden><strong>View trip</strong> lets Pantry read your account ID and trip but not change anything.</p>
+<p class="scope" id="cartScope"><strong>Cart access</strong> lets Pantry read your account ID and trip, add items, return selected cart items and undo your last watch addition.</p>
 <p class="scope">If the code matches and you agree, press <strong>Select</strong> on your watch. Press <strong>Back</strong> to cancel.</p>
 <button id="proceed" disabled>I approved on my watch</button>
 </section>
@@ -103,11 +113,30 @@ fieldset { min-width:0; border:0; padding:0; margin:0; }
 <input id="pass" type="password" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="256">
 <p class="scope">By signing in, you let Pantry read your account ID and trip and let your watch add items, return selected cart items and undo your last addition.</p>
 <button id="connect">Sign in</button>
+<p class="safety" id="privacy" hidden><strong>LIVE PILOT:</strong> Saved sign-in is not verified on Android. Optional: remember sign-in only for a limited account with a dedicated, revocable app password. Pebble’s app-private preferences are readable, not a vault. A backup or transfer can restore the password. An update with the same UUID can read it. Install only trusted updates.</p>
+<button class="secondary" id="optIn" hidden disabled>Sign in, then ask to remember</button>
 </fieldset>
 </section>
-<section hidden id="finish">
-<p class="scope">Access lasts up to 10 minutes. A restart or update can end it sooner. Sign-in isn’t saved. Revoke the app password in Nextcloud when you’re done.</p>
+<section hidden id="returning">
+<p class="safety">Use only your own limited account. Access lasts up to 10 minutes. Item labels may appear in diagnostics. Only shop on a solo trip. Don’t switch stores or edit on your phone during watch actions.</p>
+<p class="scope" id="restoreScope"></p>
+<button id="restore" disabled>Sign in</button>
 </section>
+<section hidden id="finish">
+<p id="temporary" class="scope">Access lasts up to 10 minutes. A restart or update can end it sooner. Sign-in isn’t saved. Revoke the app password in Nextcloud when you’re done.</p>
+</section>
+<section hidden id="saving">
+<p class="scope">Wait for a solo trip on your watch. Before shopping, choose whether to save the address, username, account ID and app password in readable phone preferences. This won’t extend access.</p>
+<button id="save" disabled>Remember sign-in</button>
+<button id="skip" class="secondary" disabled>Keep temporary</button>
+</section>
+<section hidden id="forgetting">
+<p class="scope">This ends access and removes the saved sign-in from Pebble. It won’t erase backups, revoke your password or stop a change already sent. In Nextcloud, use Settings → Security to revoke the app password.</p>
+<button id="confirmForget" disabled>Forget and disconnect</button>
+<button id="keep" class="secondary" disabled>Cancel</button>
+</section>
+<p class="hint" id="retained" hidden>Disconnect ends temporary access but keeps a saved sign-in.</p>
+<button id="forget" class="secondary" hidden disabled>Forget saved sign-in</button>
 <button id="check" hidden disabled>Check session</button>
 </main>
 <script>
@@ -132,9 +161,11 @@ function safe() {
     typeof Pebble.sendMessage === 'function' && typeof Pebble.addEventListener === 'function';
 }
 function stage(id,step,title) {
-  ['server','approval','credentials','finish'].forEach(function(key){node(key).hidden = key !== id;});
+  ['server','approval','credentials','returning','finish'].forEach(function(key){node(key).hidden = key !== id;});
   node('check').hidden = node('check').disabled = id !== 'server' && id !== 'finish';
-  node('destination').hidden = id !== 'approval' && id !== 'credentials';
+  node('destination').hidden = id !== 'approval' && id !== 'credentials' && id !== 'returning';
+  var canForget = (stored === 'saved' || stored === 'invalid') && !node('check').disabled;
+  node('forget').hidden = node('forget').disabled = node('retained').hidden = !canForget;
   node('step').textContent = step ? 'Step '+step+' of 3' : 'Nextcloud';
   node('title').textContent = title;
   if (node('title').focus) node('title').focus();
@@ -142,6 +173,111 @@ function stage(id,step,title) {
 if (!safe()) { message('Open Pantry settings in the Pebble app.'); return; }
 var ready = false, authorized = false, bound, ticket, label, expires, timer, generation = 0;
 var away = false, probing = false, handoff;
+var stored, offer, localWait, mode;
+function usable() { return ready && !away && safe() && document.visibilityState !== 'hidden'; }
+function cancelLocal() {
+  var old = offer;
+  offer = localWait = undefined;
+  node('saving').hidden = node('save').disabled = node('skip').disabled = true;
+  node('forgetting').hidden = node('confirmForget').disabled = node('keep').disabled = true;
+  node('forget').hidden = node('forget').disabled = node('retained').hidden = true;
+  if (!old || !safe()) return;
+  try { Pebble.sendMessage('pkjs',old).then(function(){},function(){}); } catch (ignore) {}
+}
+// Preference operations are one-shot. Never resend on timeout or on return.
+function local(input,done) {
+  var active = generation, sent = Date.now();
+  localWait = true;
+  function settle(code) {
+    if (active !== generation || !localWait) return;
+    var age = Date.now()-sent;
+    localWait = false;
+    clearTimeout(timer);
+    done(usable() && age >= 0 && age < 5000 ? code : null);
+  }
+  function unknown() { settle(null); }
+  timer = setTimeout(unknown,5000);
+  try { Pebble.sendMessage('pkjs',input).then(settle,unknown); }
+  catch (ignore) { unknown(); }
+}
+function receipt(text) {
+  lock();
+  stage('finish',0,'Check your watch');
+  node('temporary').hidden = true;
+  message(text);
+}
+function askSave(intent) {
+  offer = intent;
+  var active = generation;
+  node('check').disabled = node('check').hidden = node('temporary').hidden = true;
+  node('saving').hidden = node('save').disabled = node('skip').disabled = false;
+  timer = setTimeout(function(){ if (active === generation) receipt('Save request expired. Check session.'); },120000);
+}
+node('skip').onclick = function(){
+  if (offer && usable() && !node('skip').disabled) receipt('No save requested. Check your watch for the result.');
+};
+node('save').onclick = function(){
+  if (!offer || !usable() || node('save').disabled) return;
+  var pending = offer;
+  offer = undefined;
+  lock();
+  stage('',0,'Saving…');
+  message('');
+  local({op:'remember',ticket:pending.ticket,label:pending.label},function(code){
+    if (code === 'notReady') {
+      stage('finish',0,'Waiting for trip');
+      askSave(pending);
+      return message('Wait for a solo trip. Use Back → Refresh on the watch if needed, then choose again.');
+    }
+    if (code === 'saved') {
+      stored = 'saved';
+      return receipt('Sign-in saved. Access still ends after at most 10 minutes.');
+    }
+    receipt('Couldn’t confirm saving. Check session. Revoke the app password in Nextcloud if unsure.');
+  });
+};
+function newTicket() {
+  var bytes = new Uint8Array(16), id = '';
+  try { crypto.getRandomValues(bytes); } catch (ignore) { return null; }
+  for (var i=0;i<bytes.length;i++) id += ('0'+bytes[i].toString(16)).slice(-2);
+  return /^0+$/.test(id) ? null : id;
+}
+node('forget').onclick = function(){
+  if (!usable() || node('forget').disabled) return;
+  var id = newTicket();
+  lock();
+  node('base').value = '';
+  stage('',0,'Checking saved sign-in…');
+  message('');
+  if (!id) return availability(null);
+  local({op:'prepareForget',ticket:id},function(code){
+    if (typeof code !== 'string' || !/^forget:[a-f0-9]{32}$/.test(code)) return availability(null);
+    offer = {op:'cancelForget',ticket:id,token:code.slice(7)};
+    stage('',0,'Forget saved sign-in?');
+    node('forgetting').hidden = node('confirmForget').disabled = node('keep').disabled = false;
+    var active = generation;
+    timer = setTimeout(function(){ if (active === generation) availability(null); },30000);
+  });
+};
+node('keep').onclick = function(){
+  if (usable() && !node('keep').disabled) observe(false);
+};
+node('confirmForget').onclick = function(){
+  if (!usable() || node('confirmForget').disabled || !offer || offer.op !== 'cancelForget') return;
+  var req = {op:'forget',ticket:offer.ticket,token:offer.token};
+  offer = undefined;
+  lock();
+  stage('',0,'Removing sign-in…');
+  local(req,function(code){
+    if (code !== 'forgotten') {
+      stored = null;
+      return receipt('Couldn’t confirm removal. Check session and revoke the app password in Nextcloud → Settings → Security.');
+    }
+    stored = 'empty';
+    lock();
+    start('Saved sign-in removed locally. Backups aren’t erased. Revoke the app password in Nextcloud → Settings → Security.');
+  });
+};
 function clearFields() {
   node('pass').value = node('login').value = '';
   authorized = false;
@@ -150,6 +286,12 @@ function clearFields() {
 }
 function lock() {
   generation++;
+  cancelLocal();
+  node('privacy').hidden = node('optIn').hidden = node('optIn').disabled = true;
+  mode = undefined;
+  node('temporary').hidden = stored !== 'empty' && !!stored;
+  node('savedOptions').hidden = node('use').disabled = node('shop').disabled = true;
+  node('returning').hidden = node('restore').disabled = true;
   probing = false;
   if (timer !== undefined) clearTimeout(timer);
   timer = bound = ticket = label = expires = undefined;
@@ -172,19 +314,28 @@ function abandon() {
 function start(text) {
   stage('server',1,'Connect Nextcloud');
   node('verify').disabled = !ready;
+  node('savedOptions').hidden = node('use').disabled = node('shop').disabled = stored !== 'saved';
   message(text);
 }
 function availability(code) {
+  var parts = typeof code === 'string' && /^(none|temporary):(empty|saved|invalid|unavailable)$/.exec(code);
+  stored = parts && parts[2];
+  if (parts) code = parts[1];
   lock();
+  if (code === 'none' && stored === 'saved') return start('Sign-in saved. You’re not signed in. Choose viewing or shopping.');
+  if (code === 'none' && stored === 'invalid') return start('Saved sign-in invalid. Forget it or sign in temporarily.');
+  if (code === 'none' && stored === 'unavailable') return start('Saved sign-in unavailable. You can still sign in temporarily.');
   if (code === 'none') return start('No temporary session on this phone. Sign in here to start one.');
   node('base').value = '';
   if (code === 'temporary') {
     stage('finish',0,'Temporary session');
     message('This phone had a session at the last check. Use Back → Refresh on your watch to check access. To switch accounts, disconnect first.');
   } else if (code === 'pending') {
+    node('temporary').hidden = true;
     stage('finish',0,'Setup in progress');
     message('Finish the existing setup or wait for it to expire, then check again. Disconnect cancels setup.');
   } else {
+    node('temporary').hidden = true;
     stage('finish',0,'Session unknown');
     message('Keep Pantry open on your watch and check again. If needed, reopen settings with the updated app.');
   }
@@ -242,8 +393,8 @@ window.addEventListener('pageshow',function(){
 });
 if (document.addEventListener) document.addEventListener('visibilitychange',function(){
   if (document.visibilityState !== 'hidden') return checkSession();
-  // Invalidate observations only. Never cancel a setup on an app switch.
-  if (probing) {
+  // Drop observations and local offers, not an active watch approval.
+  if (probing || localWait || offer) {
     lock();
     node('check').disabled = false;
   }
@@ -252,23 +403,38 @@ node('proceed').onclick = function(){
   if (node('proceed').disabled || !current()) return;
   node('proceed').disabled = true;
   var msg = {op:'proceed',base:bound,ticket:ticket,label:label};
-  msg.edit = 'cart-v2';
+  if (mode) msg.saved = true;
+  if (mode !== 'view') msg.edit = 'cart-v2';
   send(msg,function(code){
     if (!current()) return;
     if (code === 'waiting') {
       node('proceed').disabled = false;
       return problem('Press Select on your watch first, then confirm here.');
     }
-    if (code !== 'allowedEdit') return failure(code);
+    if (code !== (mode === 'view' ? 'allowed' : 'allowedEdit')) return failure(code);
     clearFields();
     node('code').textContent = '';
+    if (mode) {
+      stage('returning',3,'Use saved sign-in');
+      node('restoreScope').textContent = mode === 'view' ?
+        'View your account ID and trip. Your watch cannot make changes.' :
+        'By signing in, you let Pantry read your account ID and trip and let your watch add items, return selected cart items and undo your last addition.';
+      node('restore').textContent = mode === 'view' ? 'Sign in to view' : 'Sign in to shop';
+      node('restore').disabled = false;
+      return message('');
+    }
     authorized = true;
     node('access').disabled = false;
+    node('privacy').hidden = node('optIn').hidden = node('optIn').disabled = stored !== 'empty';
     stage('credentials',3,'Sign in');
     message('');
   });
 };
-node('connect').onclick = function(){
+node('connect').onclick = function(){ signIn(false); };
+node('optIn').onclick = function(){
+  if (usable() && !node('optIn').disabled && stored === 'empty') signIn(true);
+};
+function signIn(remember){
   if (!authorized || node('access').disabled || !current()) return;
   if (!node('login').value.trim()) return problem('Enter your Nextcloud username.');
   if (!node('pass').value) return problem('Enter your Nextcloud app password.');
@@ -276,6 +442,18 @@ node('connect').onclick = function(){
   // and approved on the watch. No credentials or consent on earlier steps.
   var msg = {op:'connect',ticket:ticket,label:label,base:bound,login:node('login').value,
     pass:node('pass').value,consent:true,editConsent:true,returns:true};
+  submit(msg,remember);
+}
+node('restore').onclick = function(){
+  if (!mode || node('restore').disabled || !usable() || !current()) return;
+  var msg = {op:'restore',ticket:ticket,label:label,base:bound,consent:true};
+  if (mode === 'shop') msg.editConsent = msg.returns = true;
+  submit(msg,false);
+};
+function submit(msg,remember) {
+  var viewing = mode === 'view';
+  var intent = {op:'discard',ticket:ticket,label:label};
+  if (remember) msg.remember = true;
   lock();
   node('base').value = '';
   stage('',0,'Sending sign-in…');
@@ -283,7 +461,11 @@ node('connect').onclick = function(){
   send(msg,function(code){
     if (code !== 'linked') return failure(code === 'blocked' ? 'blocked' : 'connectLost');
     stage('finish',0,'Sign-in sent');
-    message('Check your watch for the sign-in result. Follow the prompt on your watch to add or return an item.');
+    if (remember) {
+      askSave(intent);
+      return message('Check your watch for the result. Choose below within 2 minutes. Nothing has been saved yet.');
+    }
+    message(viewing ? 'Check your watch for the result. Viewing cannot change the cart.' : 'Check your watch for the sign-in result. Follow the prompt on your watch to add or return an item.');
   });
 };
 node('disconnect').onclick = function(){
@@ -296,6 +478,7 @@ node('disconnect').onclick = function(){
   send({op:'disconnect'},function(code){
     node('disconnect').disabled = false;
     if (code !== 'disconnected') return failure('disconnectLost');
+    if (stored) return observe(false);
     start('Disconnected.');
   });
 };
@@ -326,7 +509,7 @@ function failure(code) {
 }
 function send(input, callback) {
   var active = generation, settled = false;
-  var lost = input.op === 'connect' ? 'connectLost' : input.op === 'disconnect' ? 'disconnectLost' : null;
+  var lost = input.op === 'connect' || input.op === 'restore' ? 'connectLost' : input.op === 'disconnect' ? 'disconnectLost' : null;
   function failed() {
     if (active !== generation || settled) return;
     settled = true;
@@ -350,30 +533,33 @@ Pebble.addEventListener('ready',function(event){
   if (event.target !== 'pkjs') return;
   if (probing) { probing.stale = true; return; }
   if (!safe()) return;
+  if (offer || localWait) return availability(null);
   if (ready) return checkSession();
   ready = true;
   node('disconnect').disabled = false;
   node('check').disabled = false;
   checkSession();
 });
-node('verify').onclick = function(){
+node('verify').onclick = function(){ verify(); };
+node('use').onclick = function(){ if (!node('use').disabled && usable()) verify('view'); };
+node('shop').onclick = function(){ if (!node('shop').disabled && usable()) verify('shop'); };
+function verify(selection){
   if (!ready || !safe() || node('verify').disabled) return;
   var base = node('base').value;
   if (!valid(base)) return problem('Enter the full HTTPS address without a final slash, such as https://cloud.example.org');
   lock();
-  var bytes = new Uint8Array(16);
-  try { crypto.getRandomValues(bytes); } catch (ignore) { return failure('blocked'); }
-  ticket = '';
-  for (var i=0;i<bytes.length;i++) ticket += ('0'+bytes[i].toString(16)).slice(-2);
-  if (/^0+$/.test(ticket)) return failure('blocked');
+  mode = selection;
+  ticket = newTicket();
+  if (!ticket) return failure('blocked');
   expires = Date.now()+120000;
   var attempt = generation;
   timer = setTimeout(function(){ if (attempt === generation) expired(); },120000);
   node('base').disabled = node('verify').disabled = true;
   message('Checking your Nextcloud address…');
   var msg = {op:'verify',base:base,ticket:ticket,idle:true};
-  msg.edit = 'cart-v2';
-  var prefix = 'verifiedEdit:';
+  if (mode) msg.saved = true;
+  if (mode !== 'view') msg.edit = 'cart-v2';
+  var prefix = mode === 'view' ? 'verified:' : 'verifiedEdit:';
   send(msg,function(code){
     if (code === 'pending' || code === 'temporary') return availability(code);
     if (typeof code !== 'string' || code.indexOf(prefix)!==0 || !/^[0-9A-F]{8}$/.test(code.slice(prefix.length))) return failure(code);
@@ -383,6 +569,8 @@ node('verify').onclick = function(){
     node('bound').textContent = bound;
     node('proceed').disabled = false;
     node('code').textContent = label;
+    node('cartScope').hidden = mode === 'view';
+    node('viewScope').hidden = mode !== 'view';
     stage('approval',2,'Compare code');
     message('You’re not signed in yet.');
   });

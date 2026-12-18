@@ -333,15 +333,37 @@ test('cart access requires fresh watch approval and deliberate one-shot phone si
   fail.get('proceed').onclick();assert.equal(fail.get('access').disabled,true);
   assert.deepEqual(fail.calls.map(([,m])=>m.op),['verify','abandon']);
 });
-function boot(bundle=false) {
+// Only tests can recompile this literal in memory. There is no runtime switch,
+// alternate PBW, credential fixture or debug message in the application.
+function compileDisabled(source) {
+  const pin='var SAVED_SIGN_IN = true;';
+  assert.equal(source.split(pin).length,2,'one enabled pilot gate');
+  return source.replace(pin,'var SAVED_SIGN_IN = false;');
+}
+function boot(bundle=false,enableSaved=true,archiveJS,setup) {
   const events={}, out=[], timers=new Map();const env=fake();
   env.setTimeout=(fn,ms)=>{timers.set(fn,ms);return fn;};env.clearTimeout=fn=>timers.delete(fn);
   env.Pebble={addEventListener:(type,fn)=>events[type]=fn,sendAppMessage:page=>out.push({...page})};
-  if(!bundle)env.require=key=>({'./controller':control})[key];
+  // Model an empty stock namespace for ordinary sign-in. These cases are
+  // never allowed to persist anything; saved-flow tests install their own store.
+  const writes=[];
+  env.__localStorageShimmed=true;
+  env.localStorage={getItem:()=>null,setItem:()=>writes.push('set'),removeItem:()=>writes.push('remove')};
+  if(setup)setup(env);
+  if(!bundle) {
+    let factory=control;
+    if(!enableSaved){
+      const module={exports:{}};
+      vm.runInNewContext(compileDisabled(fs.readFileSync('src/pkjs/controller.js','utf8')),
+        {module,require:key=>require('../src/pkjs/'+key)});
+      factory=module.exports;
+    }
+    env.require=key=>({'./controller':factory})[key];
+  }
   const file=bundle?'build/pebble-js-app.js':'src/pkjs/index.js';
   if(fs.existsSync(file)) {
-    const source=fs.readFileSync(file,'utf8');
-    vm.runInNewContext(source,env);
+    const source=archiveJS||fs.readFileSync(file,'utf8');
+    vm.runInNewContext(bundle && !enableSaved?compileDisabled(source):source,env);
   }
   function watch(Op,Seq=1,Token,Ref){
     if(Op==='check' && Ref===undefined) {
@@ -349,7 +371,9 @@ function boot(bundle=false) {
     }
     events.appmessage({payload:{Op,Seq,Token,Ref}});return out.at(-1);
   }
-  const config=data=>new Promise(respond=>events.configmessage({data,respond}));
+  const config=data=>new Promise(respond=>events.configmessage({data,respond})).then(answer=>{
+    assert.deepEqual(writes,[],'no default persistence');return answer;
+  });
   return {events,out,env,watch,config,timers};
 }
 async function integrated(bundle=false) {
@@ -416,7 +440,15 @@ test('untrusted config origins cannot unlock release', async () => {
   const {check,join}=forms();assert.match(await config(check),/^verified:/);
   assert.equal(await config(join),'blocked');assert.equal(watch('sync').State,'setup');
   assert.equal(env.calls.length,1);
-  for(const src of [ui.html,...fs.readdirSync('src/pkjs').map(f=>fs.readFileSync('src/pkjs/'+f,'utf8'))])
+  const storage = fs.readFileSync('src/pkjs/remember.js','utf8');
+  // Allow only the reviewed calls in the dedicated, gated PKJS module.
+  const operations = storage.match(/store\(\)\.\w+\([^)]*\)/g);
+  assert.deepEqual(operations,['getItem(key)','setItem(key,raw)','getItem(key)','getItem(key)','getItem(key)','removeItem(key)','getItem(key)'].map(op=>'store().'+op));
+  const access = "if (env.__localStorageShimmed !== true) throw new Error('unavailable');\n    return env.localStorage;";
+  assert.ok(storage.includes(access));
+  const checked = storage.replace(access,'');
+  const sources = fs.readdirSync('src/pkjs').filter(f=>f!=='remember.js').map(f=>fs.readFileSync('src/pkjs/'+f,'utf8'));
+  for(const src of [ui.html,checked,...sources])
     assert.doesNotMatch(src,/\b(?:console|localStorage|sessionStorage|indexedDB|document\.cookie|XMLHttpRequest|openURL|webviewclosed)\b/i);
 });
 
@@ -434,7 +466,10 @@ if(process.env.BUNDLE) test('packaged bridge gates account, offline shopping and
   const file='build/pebble-js-app.js';assert.ok(fs.existsSync(file),'Build the watchapp first');
   const js=fs.readFileSync(file,'utf8');
   assert.equal((js.match(/['"]POST['"]/g)||[]).length,1);
-  assert.doesNotMatch(js,/\b(?:DELETE|PUT|PATCH|XMLHttpRequest|localStorage|sessionStorage|indexedDB|webviewclosed|openURL)\b/);
+  const storage=fs.readFileSync('src/pkjs/remember.js','utf8').split('\n').slice(2).join('\n').trim();
+  const normalized=js.replace(/\n\t/g,'\n');
+  assert.equal(normalized.split(storage).length,2,'only the reviewed preferences module can access storage');
+  assert.doesNotMatch(normalized.replace(storage,''),/\b(?:DELETE|PUT|PATCH|XMLHttpRequest|localStorage|sessionStorage|indexedDB|webviewclosed|openURL)\b/);
   const {events,watch,config,env}=boot(true);events.ready();
   const {check,join}=forms();assert.match(await config(check),/^verified:/);assert.equal(await config(join),'blocked');
   assert.equal(watch('sync').State,'setup');assert.equal(watch('demo',2).Title,'Pears');
@@ -807,7 +842,7 @@ test('another setup or temporary session cannot be replaced from a stale phone f
     p.get('base').value=base;p.get('verify').onclick();await flush();
     assert.equal(p.get('server').hidden,true);assert.ok(p.get('verify').disabled && !p.get('check').disabled);
     assert.match(p.get('title').textContent,state==='pending'?/progress|pending/i:/temporary/i);
-    assert.equal(p.calls.length,race?1:0);assert.equal(await b.config({op:'status'}),state);
+    assert.equal(p.calls.length,race?1:0);assert.equal(await b.config({op:'status'}),state==='pending'?state:'temporary:empty');
     assert.equal(b.out.length,n);assert.deepEqual([...b.timers],timers);assert.equal(b.env.calls.length,1);
     if(state==='pending')assert.equal(b.watch('approveCart',70,b.out.at(-1).Token).State,'approvedCart');
   }
@@ -818,7 +853,7 @@ test('PKJS ready during status retires a held temporary reply and checks the new
   let runtime=warm,release;
   const p=settings({},undefined,async m=>{
     const result=await runtime.config(m);
-    if(runtime===warm){assert.equal(result,'temporary');await new Promise(r=>release=r);}
+    if(runtime===warm){assert.equal(result,'temporary:empty');await new Promise(r=>release=r);}
     return result;
   });
   const ready=()=>p.event.ready({target:'pkjs'});
@@ -828,7 +863,7 @@ test('PKJS ready during status retires a held temporary reply and checks the new
   assert.ok(!p.get('server').hidden && !p.get('verify').disabled);assert.match(p.get('status').textContent,/no temporary session/i);
   assert.deepEqual(p.checks,[['pkjs',{op:'status'}],['pkjs',{op:'status'}]]);
   assert.equal(p.timers.size,0);assert.equal(p.calls.length,0);assert.equal(cold.env.calls.length,0);
-  assert.equal(await warm.config({op:'status'}),'temporary');
+  assert.equal(await warm.config({op:'status'}),'temporary:empty');
 });
 test('ready churn during observation is bounded, cannot authorize and allows a manual check',async()=>{
   for(const mode of ['timeout','churn','hide','disconnect']){
@@ -1285,6 +1320,8 @@ async function cartTrial(b) {
   const send=async(op,token,ref)=>{const id=++seq;b.watch(op,id,token,ref);await flush();return b.out.find(x=>x.Seq===id);};
   return {...b,send,sim,trace,posts};
 }
+require('./remember.cjs')({boot,settings,cartTrial,base,transport,forms,consent,flush,proof,identity,caps,stock,envelope});
+
 test('edit uses only validated labels from the latest full sync for both directions',async()=>{
   const c=await cartTrial();
   const full=[identity,current,house+'/stores',house+'/categories',trip+'/items',trip+'/review',current,identity];
@@ -1328,11 +1365,11 @@ test('transport bounds private EDIT reads to two, excludes POST and cancels all 
     await flush();assert.equal(out.length,n);
   }
 });
-test('status is exact and observational even across staged gates and suspended expiry',async()=>{
-  const b=boot(!!process.env.BUNDLE);let clock=10;b.env.now=()=>clock;b.events.ready();
+for(const enabled of [true,false])test('status is exact and observational even across staged gates and suspended expiry: '+(enabled?'pilot':'disabled'),async()=>{
+  const b=boot(!!process.env.BUNDLE,enabled);let clock=10;b.env.now=()=>clock;b.events.ready();
   async function observe(expect){
     const timers=[...b.timers],calls=b.env.calls.length,notices=b.out.length;
-    assert.equal(await b.config({op:'status'}),expect);
+    assert.equal(await b.config({op:'status'}),enabled && expect!=='pending'?expect+':empty':expect);
     assert.equal(await b.config({op:'status',ticket:proof()}),'blocked');
     assert.deepEqual([...b.timers],timers);assert.equal(b.env.calls.length,calls);assert.equal(b.out.length,notices);
   }
@@ -1354,7 +1391,7 @@ test('status is exact and observational even across staged gates and suspended e
 test('a stale empty settings page cannot replace another setup or a live session',async()=>{
   const b=boot(!!process.env.BUNDLE);b.events.ready();
   const start=()=>({...forms().check,edit:'cart-v2',idle:true});
-  assert.equal(await b.config({op:'status'}),'none');
+  assert.equal(await b.config({op:'status'}),'none:empty');
   const first=start();assert.match(await b.config(first),/^verifiedEdit:/);
   const ask=b.out.at(-1),n=b.out.length;
   assert.equal(await b.config(start()),'pending');assert.equal(b.out.length,n);
@@ -1363,7 +1400,7 @@ test('a stale empty settings page cannot replace another setup or a live session
   assert.equal(await b.config({...consent(),op:'connect',ticket:check.ticket,label:ask.Hint,editConsent:true,returns:true}),'linked');
   const timers=[...b.timers];assert.equal(await b.config(start()),'temporary');
   assert.equal(await b.config({...start(),idle:false}),'blocked');
-  assert.equal(await b.config({op:'status'}),'temporary');assert.equal(b.env.calls.length,1);
+  assert.equal(await b.config({op:'status'}),'temporary:empty');assert.equal(b.env.calls.length,1);
   assert.deepEqual([...b.timers],timers);assert.equal(b.out.at(-1).State,'linked');
 });
 for(const live of ['cart','read'])test('verify without idle cannot replace an established '+live+' grant',async()=>{
@@ -1379,7 +1416,7 @@ for(const live of ['cart','read'])test('verify without idle cannot replace an es
   for(const check of [{...forms().check,edit:'cart-v2'},forms().check]){
     assert.equal(await b.config(check),'temporary');
     assert.equal(await b.config({op:'abandon',ticket:check.ticket}),'blocked');
-    assert.equal(await b.config({op:'status'}),'temporary');
+    assert.equal(await b.config({op:'status'}),'temporary:empty');
     assert.equal(b.out.length,n);assert.equal(b.env.calls.length,calls);assert.deepEqual([...b.timers],timers);
   }
   const c=await cartTrial(b),item=await c.send('sync');assert.equal(item.State,'item');
@@ -1400,11 +1437,11 @@ test('status cannot abort, renew or disturb an in-flight cart change',async()=>{
   c.sim.after=()=>new Promise(resolve=>unpause=resolve);
   c.watch('check',808,p.Action);await flush();assert.equal(c.posts.length,1);
   const timers=[...c.timers],n=c.trace.length,notices=c.out.length;
-  for(let i=0;i<3;i++)assert.equal(await c.config({op:'status'}),'temporary');
+  for(let i=0;i<3;i++)assert.equal(await c.config({op:'status'}),'temporary:empty');
   assert.equal(c.posts[0].opt.signal.aborted,false);assert.equal(c.trace.length,n);assert.deepEqual([...c.timers],timers);
   assert.equal(c.out.length,notices);unpause();await flush();const result=c.out.find(x=>x.Seq===808);
   assert.equal(result.Undo,'Pears');assert.equal(result.Buzz,1);assert.equal(c.posts.length,1);
-  assert.equal(await c.config({op:'disconnect'}),'disconnected');assert.equal(await c.config({op:'status'}),'none');
+  assert.equal(await c.config({op:'disconnect'}),'disconnected');assert.equal(await c.config({op:'status'}),'none:empty');
 });
 function holdRequests(c) {
   const fetch=c.env.fetch,requests=[];

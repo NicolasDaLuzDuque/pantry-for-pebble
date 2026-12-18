@@ -2,7 +2,7 @@
 # Emulator only; updates the previous Pantry app on Emery (same UUID).
 set -eu
 python3 tests/package.py
-pbw="$PWD/build/read-only.pbw"
+pbw="$PWD/build/$(basename "$PWD").pbw"
 sha256sum "$pbw"
 pebble install --emulator emery "$pbw"
 mkdir -p build/smoke

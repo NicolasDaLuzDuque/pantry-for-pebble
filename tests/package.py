@@ -4,7 +4,7 @@ from pathlib import Path
 import json
 from zipfile import ZipFile
 
-pbw = Path('build/read-only.pbw')
+pbw = Path('build') / (Path.cwd().name + '.pbw')
 assert pbw.is_file(), 'Build the native Emery watchapp'
 with ZipFile(pbw) as archive:
     assert archive.testzip() is None
@@ -15,7 +15,7 @@ with ZipFile(pbw) as archive:
     assert info['targetPlatforms'] == ['emery']
     assert info['watchapp']['watchface'] is False
     assert info['displayName'] == 'Pantry for Pebble'
-    assert info['versionLabel'] == '0.7.2'
+    assert info['versionLabel'] == '0.8.0'
     binary = archive.read('emery/pebble-app.bin')
     assert all(text in binary for text in [b'approve',b'cancel',b'Compare code',b'Back: cancel',b'approveCart',b'Add, return and undo',b'Select: approve',b'Adding...',b'Undoing...',b'Verify cart'])
     assert b'Offline demo' in binary
@@ -27,7 +27,20 @@ with ZipFile(pbw) as archive:
     assert b'I approved on my watch' in page and b'Sign-in sent' in page
     assert all(text in page for text in [b'Check session', b'Session unknown', b'Temporary session', b'No temporary session', b'Setup in progress'])
     assert b'For a new sign-in, disconnect first' not in page
-    assert b'localStorage' not in page + archive.read('pebble-js-app.js')
+    assert b'localStorage' not in page + binary
+    script = archive.read('pebble-js-app.js')
+    assert script.count(b'var SAVED_SIGN_IN = true;') == 1 and b'SAVED_SIGN_IN = false' not in script
+    assert b'LIVE PILOT' in page and b'not verified on Android' in page
+    assert b"redirect: 'error'" in script and b"request.redirect !== 'error'" in script
+    assert b'XMLHttpRequest' not in script + page and b'compileDisabled' not in script
+    # Webpack rewrites require() and prefixes each line with a tab.
+    prefs = Path('src/pkjs/remember.js').read_bytes().split(b'\n', 2)[2].strip()
+    normalized = script.replace(b'\n\t', b'\n')
+    assert normalized.count(prefs) == 1 and b'localStorage' not in normalized.replace(prefs, b'')
+    assert all(text in page for text in [b'Remember sign-in', b'Use saved sign-in', b'Forget and disconnect'])
+    assert script.count(b'env.__localStorageShimmed !== true') == 1 and b'compileSaved' not in script
+    assert set(archive.namelist()) == {'appinfo.json', 'pebble-js-app.js', 'pebble-js-app.js.map', 'settings.html',
+                                      'emery/pebble-app.bin', 'emery/app_resources.pbpack', 'emery/manifest.json'}
     assert all(text in binary for text in [b'Cart rechecked', b'Queue cleared', b'Trip updated', b'Changed: not sent'])
     assert all(text in binary and text in archive.read('pebble-js-app.js') for text in [b'recover', b'reconciled', b'unsent', b'skipped'])
     assert b'Offline samples' not in page and b'Edit my test cart' not in page

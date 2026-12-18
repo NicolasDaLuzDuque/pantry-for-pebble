@@ -6,6 +6,11 @@ function valid(base) {
   if (/\.(?:localhost|local|internal|home\.arpa)$/.test(host)) return false;
   return parts.every(function(segment) { return /^[a-zA-Z0-9_-]{1,64}$/.test(segment); });
 }
+function credentials(input) {
+  return typeof input.login === 'string' && typeof input.pass === 'string' &&
+    /^[\x21-\x7e]{1,128}$/.test(input.login) && input.login.indexOf(':') < 0 &&
+    /^[\x21-\x7e]{1,256}$/.test(input.pass);
+}
 var caps = '/ocs/v2.php/cloud/capabilities';
 function compatible(data) {
   var pantry = data && data.capabilities && data.capabilities.pantry;
@@ -18,9 +23,7 @@ module.exports = function transport(env, base, editMode) {
   var editable = false, closed = false, active = [], verified = false, auth;
   function authorize(input) {
     if (!verified || !input || auth || closed || active.length || input.consent !== true || input.base !== base) return false;
-    if (typeof input.login !== 'string' || typeof input.pass !== 'string' ||
-        !/^[\x21-\x7e]{1,128}$/.test(input.login) || input.login.indexOf(':') >= 0 ||
-        !/^[\x21-\x7e]{1,256}$/.test(input.pass)) return false;
+    if (!credentials(input)) return false;
     try { auth = 'Basic ' + env.btoa(input.login + ':' + input.pass); }
     catch (ignore) { return false; }
     editable = editMode === true && input.editConsent === true && input.returns === true;
@@ -124,3 +127,5 @@ module.exports = function transport(env, base, editMode) {
   }
   return {open:open, close:close, interrupt:interrupt, authorize:authorize, get:privateGet, change:change};
 };
+module.exports.valid = valid;
+module.exports.credentials = credentials;

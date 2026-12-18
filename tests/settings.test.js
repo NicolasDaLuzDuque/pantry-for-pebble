@@ -39,6 +39,23 @@ test('settings contrast: opaque canvas, form, notice and disabled text in both s
   assert.match(css,/button:disabled[^{}]*\{[^}]*background:\s*var\(--disabled\)/);
   assert.doesNotMatch(css,/opacity:\s*0?\./);
 });
+test('LIVE PILOT labels the stock Android limits before address entry, not production',()=>{
+  const above=html.split('<body>')[1].split('id="base"')[0];
+  assert.ok(above.includes('LIVE PILOT'));assert.ok(above.includes('not verified on Android'));
+  assert.ok(above.includes('not production'));assert.ok(above.includes('limited account'));
+});
+test('saved sign-in pilot is the same app, not an installer or a diagnostic',()=>{
+  const pkg = JSON.parse(require('node:fs').readFileSync('package.json','utf8'));
+  assert.equal(pkg.version,'0.8.0');
+  assert.equal(pkg.pebble.uuid,'a4ad7e26-caac-44ff-82b5-6115509b0424');
+  assert.equal(pkg.pebble.displayName,'Pantry for Pebble');
+  assert.deepEqual(pkg.pebble.usesPermissions,['Internet']);
+  assert.equal(pkg.pebble.configPage,'settings.html');
+  const markup=html.split('<body>')[1].split('<script>')[0];
+  for(const id of ['optIn','forget','savedOptions','forgetting','returning','saving','privacy'])
+    assert.match(markup,new RegExp('<[^>]*id="'+id+'"[^>]*hidden|<[^>]*hidden[^>]*id="'+id+'"'));
+  for(const label of ['Remember sign-in','Use saved sign-in','Shop with saved sign-in','Forget and disconnect'])assert.ok(markup.includes(label));
+});
 test('one shopping setup, cart scope before approval and at deliberate sign-in',()=>{
   const markup=html.split('<body>')[1].split('<script>')[0];
   const first=markup.split('id="verify"')[0];
@@ -62,10 +79,10 @@ test('one shopping setup, cart scope before approval and at deliberate sign-in',
   assert.match(note,/not.*same time/i);assert.match(note,/don.t share.*switch stores/i);
   assert.match(markup,/role="status"/);
   const digest=require('node:crypto').createHash('sha256').update(html.split('<script>')[1].split('</script>')[0]).digest('base64');
-  assert.equal(digest,'l6hV0+/z1Dw4LjIHrKqUWPckJpwnWJ5gtb0vQ0c9c10=','0.7.2 settings script pinned');
+  assert.equal(digest,'sFBEhcmnND5zBPfyT42d1EJDjCC9mfgPFliFIQfh8LY=','0.8.0 settings script pinned');
   assert.match(html,/\[hidden\]\s*\{\s*display:\s*none\s*!important/);
   assert.deepEqual([...markup.matchAll(/\bid="(\w+)"/g)].map(m=>m[1]).sort(),
-    'step title server base verify status destination bound approval code proceed credentials access login pass connect disconnect finish check'.split(' ').sort());
+    'disconnect step title status server base savedOptions use shop verify destination bound approval code viewScope cartScope proceed credentials access login pass connect privacy optIn returning restoreScope restore finish temporary saving save skip forgetting confirmForget keep retained forget check'.split(' ').sort());
 });
 test('session check is distinct from Check address and explains temporary access',()=>{
   assert.match(html,/<button id="check" hidden disabled>Check session<\/button>/);
