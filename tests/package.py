@@ -16,12 +16,13 @@ with ZipFile(pbw) as archive:
     assert info['watchapp']['watchface'] is False
     assert info['displayName'] == 'Pantry for Pebble'
     assert b'rememberShop' in archive.read('pebble-js-app.js')
-    assert info['versionLabel'] == '0.8.2'
+    assert info['versionLabel'] == '0.8.3'
     binary = archive.read('emery/pebble-app.bin')
     assert all(t in binary for t in (b'Refreshing...', b'Checking access...'))
     assert all(text in binary for text in [b'approve',b'cancel',b'Compare code',b'Back: cancel',b'approveCart',b'Add, return and undo',b'Select: approve',b'Adding...',b'Undoing...',b'Verify cart'])
-    assert all(text in binary for text in [b'launch',b'shop',b'Enable cart',b'No saved login',b'Saved login invalid',b'Storage unavailable'])
-    assert all(t in binary for t in (b'rememberShop', b'SHOP', b'Remember shopping access?', b'Select: remember', b'Future solo trips'))
+    assert all(text in binary for text in [b'launch',b'Update sign-in?',b'No saved login',b'Saved login invalid',b'Storage unavailable'])
+    assert all(t in binary for t in (b'rememberShop', b'SHOP', b'Up: allow cart', b'Back: view only', b'Now and on future'))
+    assert all(t not in binary for t in (b'Enable cart', b'Remember shopping access', b'Select: remember'))
     assets = binary + archive.read('pebble-js-app.js') + archive.read('pebble-js-app.js.map') + archive.read('settings.html')
     assert all(term not in assets.lower() for term in [b'demo',b'notrip',b'fixture.js',b'avocado',b'lemons'])
     assert not any(text in binary for text in [b'READ ONLY', b'EDIT CART', b'EDIT: ADD + RETURN'])
@@ -29,7 +30,9 @@ with ZipFile(pbw) as archive:
     page = archive.read('settings.html')
     assert all(label in page and label in binary for label in [b'Cart access', b'Compare code'])
     assert not any(label in page for label in [b'checkbox', b'.checked', b'Allow cart edits', b'READ ONLY'])
-    assert b'Remember shopping access' in page and b'future solo trips' in page
+    assert b'Future solo trips open ready to shop' in page
+    assert all(term not in page for term in (b'Remember shopping access', b'View trip', b'Enable cart'))
+    assert all(term in page and term in archive.read('pebble-js-app.js') for term in (b'saveShop', b'shop-v2'))
     assert b'I approved on my watch' in page and b'Sign-in sent' in page
     assert all(text in page for text in [b'Check session', b'Session unknown', b'Temporary session', b'No temporary session', b'Setup in progress'])
     assert b'For a new sign-in, disconnect first' not in page

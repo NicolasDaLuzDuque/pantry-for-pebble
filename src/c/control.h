@@ -10,7 +10,7 @@ static struct {
   const char *request;
   uint32_t seq;
   char state[16];
-  bool menu, asking, remember, read_request, edit, exit;
+  bool menu, asking, read_request, edit, exit;
   char permission[33];
   int line;
   bool collected;
@@ -19,7 +19,7 @@ static struct {
 static char confirmation[58];
 static void dismiss(void) { confirmation[0] = 0; }
 static void invalidate(void) {
-  ui.asking=ui.remember=false;
+  ui.asking=false;
   ui.permission[0]=0;
   ui.undo[0] = ui.token[0] = ui.label[0] = 0;
   ui.armed = ui.collected = false;
@@ -96,7 +96,7 @@ static int menu_rows(void) {
 }
 static const char *row(int i) {
   if (menu_rows()==5) {
-    if (!i && ui.permission[0]) return "Enable cart";
+    if (!i && ui.permission[0]) return "Update sign-in";
     if (!i) return ui.offer[0] ? ui.offer : ui.undo;
     i--;
   }
@@ -110,15 +110,15 @@ static void move_menu(bool down) { ui.line=(ui.line+(down?1:menu_rows()-1))%menu
 static void press(const char *k) {
   if (ui.request) return;
   if (ui.asking) {
-    if (!strcmp(k,"back")) ui.asking=ui.remember=false;
-    else if (!strcmp(k,"down")) ui.remember=true;
-    else if (!strcmp(k,"select") && ui.permission[0]) {
+    if (!strcmp(k,"back")) ui.asking=false;
+    // A legacy view-only login needs a deliberate, distinct button. A
+    // reflexive Select to collect an item must never change saved consent.
+    else if (!strcmp(k,"up") && !ui.debounce && ui.permission[0]) {
       ui.asking=false;
       ui.debounce=true;
       strcpy(ui.token,ui.permission);
       ui.permission[0]=0;
-      begin(ui.remember ? "rememberShop" : "shop");
-      ui.remember=false;
+      begin("rememberShop");
     }
     return;
   }

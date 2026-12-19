@@ -44,17 +44,17 @@ test('LIVE PILOT labels the stock Android limits before address entry, not produ
   assert.ok(above.includes('LIVE PILOT'));assert.ok(above.includes('not verified on Android'));
   assert.ok(above.includes('not production'));assert.ok(above.includes('limited account'));
 });
-test('phone explains automatic viewing and separate watch approval before saving',()=>{
+test('storage is optional, shopping is disclosed before saving and no separate modes are offered',()=>{
   const notice=html.split('id="saving"')[1].split('id="save"')[0];
-  assert.match(notice,/open.*watch.*view.*automatically/i);
-  assert.match(notice,/Back.*Enable cart.*approve/i);
-  assert.match(notice,/Remember shopping access.*future solo trips/i);
-  assert.match(html,/Disconnect.*keeps.*shopping preference/i);
-  assert.match(html,/Forget.*removes.*shopping preference/i);
+  assert.match(notice,/future solo trips.*ready to shop/i);
+  assert.match(notice,/add.*return.*undo/i);assert.match(notice,/never changes the cart/i);
+  assert.doesNotMatch(html,/Remember shopping access|Enable cart|View trip|choose viewing|viewScope|id="use"|Sign in to view/i);
+  assert.match(html,/Disconnect.*keeps.*saved sign-in/i);
+  assert.match(html,/Forget.*removes.*saved sign-in/i);
 });
 test('saved sign-in pilot is the same app, not an installer or a diagnostic',()=>{
   const pkg = JSON.parse(require('node:fs').readFileSync('package.json','utf8'));
-  assert.equal(pkg.version,'0.8.2');
+  assert.equal(pkg.version,'0.8.3');
   assert.equal(pkg.pebble.uuid,'a4ad7e26-caac-44ff-82b5-6115509b0424');
   assert.equal(pkg.pebble.displayName,'Pantry for Pebble');
   assert.deepEqual(pkg.pebble.usesPermissions,['Internet']);
@@ -62,7 +62,7 @@ test('saved sign-in pilot is the same app, not an installer or a diagnostic',()=
   const markup=html.split('<body>')[1].split('<script>')[0];
   for(const id of ['optIn','forget','savedOptions','forgetting','returning','saving','privacy'])
     assert.match(markup,new RegExp('<[^>]*id="'+id+'"[^>]*hidden|<[^>]*hidden[^>]*id="'+id+'"'));
-  for(const label of ['Remember sign-in','Use saved sign-in','Shop with saved sign-in','Forget and disconnect'])assert.ok(markup.includes(label));
+  for(const label of ['Remember sign-in','Use saved sign-in','Forget and disconnect'])assert.ok(markup.includes(label));
 });
 test('one shopping setup, cart scope before approval and at deliberate sign-in',()=>{
   const markup=html.split('<body>')[1].split('<script>')[0];
@@ -87,10 +87,10 @@ test('one shopping setup, cart scope before approval and at deliberate sign-in',
   assert.match(note,/not.*same time/i);assert.match(note,/don.t share.*switch stores/i);
   assert.match(markup,/role="status"/);
   const digest=require('node:crypto').createHash('sha256').update(html.split('<script>')[1].split('</script>')[0]).digest('base64');
-  assert.equal(digest,'sFBEhcmnND5zBPfyT42d1EJDjCC9mfgPFliFIQfh8LY=','0.8.1 settings script pinned');
+  assert.equal(digest,'GnpVmjw837LxZWCszD8uYl4/IBwJR1wyegF30CpcqtA=','0.8.3 settings script pinned');
   assert.match(html,/\[hidden\]\s*\{\s*display:\s*none\s*!important/);
   assert.deepEqual([...markup.matchAll(/\bid="(\w+)"/g)].map(m=>m[1]).sort(),
-    'disconnect step title status server base savedOptions use shop verify destination bound approval code viewScope cartScope proceed credentials access login pass connect privacy optIn returning restoreScope restore finish temporary saving save skip forgetting confirmForget keep retained forget check'.split(' ').sort());
+    'disconnect step title status server base savedOptions shop verify destination bound approval code cartScope proceed credentials access login pass connect privacy optIn returning restoreScope restore finish temporary saving save skip forgetting confirmForget keep retained forget check'.split(' ').sort());
 });
 test('session check is distinct from Check address and explains temporary access',()=>{
   assert.match(html,/<button id="check" hidden disabled>Check session<\/button>/);

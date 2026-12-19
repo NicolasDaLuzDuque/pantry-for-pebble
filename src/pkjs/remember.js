@@ -32,9 +32,9 @@ module.exports = function preferences(env) {
     return {state:'invalid'};
   }
   function save(draft) {
-    var raw = encode(draft,draft.uid);
-    if (!raw || read().state !== 'empty') return 'blocked';
-    return write(raw) ? 'saved' : 'saveUnknown';
+    var raw = encode(draft,draft.uid,draft.shopping === true);
+    if (!raw || raw.length > 3072 || read().state !== 'empty') return {state:'blocked'};
+    return write(raw) ? {state:'saved',raw:raw} : {state:'saveUnknown'};
   }
   function write(raw) {
     try {

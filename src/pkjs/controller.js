@@ -5,7 +5,7 @@ var client = require('./client');
 var SAVED_SIGN_IN = true;
 module.exports = function controller(env, notify) {
   var prefs = SAVED_SIGN_IN ? require('./remember')(env) : null;
-  var draft, draftTimer, expectedUser, removal, auto, manualView;
+  var draft, draftTimer, expectedUser, removal, auto, boundRecord;
   function retireRemoval() {
     if (removal) env.clearTimeout(removal.timer);
     removal = null;
@@ -28,10 +28,13 @@ module.exports = function controller(env, notify) {
     draft = draftTimer = undefined;
   }
   function stageSave(msg) {
-    draft = {ticket:msg.ticket,label:msg.label,base:msg.base,login:msg.login,pass:msg.pass,since:now()};
+    // A settings page retained from a view-only release cannot opt in to
+    // shopping. Bind both its staged and final messages to that disclosure.
+    draft = {ticket:msg.ticket,label:msg.label,base:msg.base,login:msg.login,pass:msg.pass,
+      shopping:msg.remember === 'shop-v2',since:now()};
     var armed = draftTimer = env.setTimeout(function(){ if (armed === draftTimer) discard(); },120000);
   }
-  var deadline, overrun, editing, port, gate, sessionEvent, reader, expiry, started, duration;
+  var deadline, overrun, editing, reopening, port, gate, sessionEvent, reader, expiry, started, duration;
   function now() { return env.now ? env.now() : Date.now(); }
   function expired() {
     var age = now()-started;
@@ -54,7 +57,7 @@ module.exports = function controller(env, notify) {
   // Check again after every await: app timers can be suspended with the phone.
   function ended() {
     if (expired()) return 'expired';
-    if ((auto && auto.raw !== prefs.snapshot()) || (manualView && manualView !== prefs.snapshot())) return 'replaced';
+    if ((auto && auto.raw !== prefs.snapshot()) || (boundRecord && boundRecord !== prefs.snapshot())) return 'replaced';
   }
   function bound(active) {
     function guard(fn) {
@@ -95,8 +98,8 @@ module.exports = function controller(env, notify) {
     expiry = undefined;
     if (reader) reader.close();
     else if (port) port.close();
-    editing = false;
-    manualView = auto = reader = port = sessionEvent = expectedUser = null;
+    editing = reopening = false;
+    boundRecord = auto = reader = port = sessionEvent = expectedUser = null;
   }
   function reset() {
     var pending = gate && gate.pending;
@@ -165,15 +168,15 @@ module.exports = function controller(env, notify) {
     }
     if (prefs && draft && exact(msg,'label op ticket') && msg.ticket === draft.ticket && msg.label === draft.label) {
       if (msg.op === 'discard') { discard(); return reply('discarded'); }
-      if (msg.op === 'remember') {
+      if (msg.op === (draft.shopping ? 'saveShop' : 'remember')) {
         var age = now()-draft.since;
         if (!(age >= 0 && age < 120000)) { discard(); return reply('blocked'); }
         if (!draft.validated || deadline !== undefined) return reply('notReady');
         var candidate = draft;
         discard();
         var outcome = prefs.save(candidate);
-        if (outcome === 'saved') expectedUser = candidate.uid;
-        return reply(outcome);
+        if (outcome.state === 'saved') { expectedUser = candidate.uid; boundRecord = outcome.raw; }
+        return reply(outcome.state);
       }
     }
     if (msg.op === 'abandon' && exact(msg,'op ticket') && gate && gate.ticket === msg.ticket) {
@@ -221,7 +224,7 @@ module.exports = function controller(env, notify) {
       gate.phase = 'allowed';
       return reply(gate.edit?'allowedEdit':'allowed');
     }
-    var optIn = prefs && !gate.saved && gate.edit && msg.remember === true &&
+    var optIn = prefs && !gate.saved && gate.edit && (msg.remember === true || msg.remember === 'shop-v2') &&
       exact(msg,'base consent editConsent label login op pass remember returns ticket');
     var handoff = gate.saved ? msg.op === 'restore' && exact(msg,gate.edit ?
       'base consent editConsent label op returns ticket' : 'base consent label op ticket') :
@@ -238,7 +241,7 @@ module.exports = function controller(env, notify) {
           reset(); notify({State:'setup'}); return reply('blocked');
         }
         expectedUser = stored.uid;
-        if (!gate.edit) manualView = JSON.stringify(stored);
+        if (!gate.edit) boundRecord = JSON.stringify(stored);
         input = {base:stored.base,login:stored.login,pass:stored.pass,consent:true,
           editConsent:gate.edit,returns:gate.edit};
       }
@@ -308,15 +311,21 @@ module.exports = function controller(env, notify) {
         endAccess();
         return launch(reply,null,seq);
       }
-      if (reader && !auto && (!expectedUser || manualView)) {
-        // A warm temporary login may be a different account. Keep only its
-        // read access and original lifetime across a native restart.
+      if (reader && !auto && (!expectedUser || (boundRecord && !editing))) {
+        // Never substitute a different saved login. Revalidate a live
+        // shopping session on its own transport, scope and original clock.
         discard();
         stopDeadline();
-        if (!port.viewOnly()) { reset(); return reply({State:'blocked'}); }
-        if (editing) reader = reader.viewOnly();
-        else reader.interrupt();
-        editing = false;
+        if (editing) {
+          if (!port.interrupt()) { reset(); return reply({State:'blocked'}); }
+          var fresh = reader.reopen();
+          if (!fresh) { reset(); return reply({State:'unknown'}); }
+          reader = fresh;
+          reopening = true;
+        } else {
+          if (!port.viewOnly()) { reset(); return reply({State:'blocked'}); }
+          reader.interrupt();
+        }
         return watch('sync',reply);
       }
       reset();
@@ -343,7 +352,7 @@ module.exports = function controller(env, notify) {
       if (ended()) { reset(); return reply({State:'replaced'}); }
       return launch(reply,auto.scope,seq,op === 'rememberShop');
     }
-    if (auto && auto.opening && deadline !== undefined) return reply({State:'busy'});
+    if ((reopening || (auto && auto.opening)) && deadline !== undefined) return reply({State:'busy'});
     if (!reader) return reply({State:'setup'});
     if (auto && (op === 'sync' || op === 'next' || op === 'prev' || op === 'list' || op === 'review')) auto.ticket = null;
     if (ended()) { reset(); return reply({State:'replaced'}); }
@@ -376,7 +385,7 @@ module.exports = function controller(env, notify) {
       var start = now();
       function timeout() {
         if (overrun !== checkTime) return;
-        if (editing && !(auto && auto.opening)) return transient('timeout');
+        if (editing && !reopening && !(auto && auto.opening)) return transient('timeout');
         reset();
         reply({State:'timeout'});
       }
@@ -397,6 +406,11 @@ module.exports = function controller(env, notify) {
       if (draft) {
         if (op === 'sync' && page.Title && page.Hint === 'EDIT' && draft.uid) draft.validated = true;
         else discard();
+      }
+      if (reopening) {
+        reopening = false;
+        if (!page.Title || page.Hint !== 'EDIT') { reset(); return reply(page); }
+        page.Hint = 'SHOP';
       }
       if (auto && auto.opening && !page.Title) { reset(); return reply(page); }
       if (editing && (page.State === 'offline' || page.State === 'timeout') && !recovering)

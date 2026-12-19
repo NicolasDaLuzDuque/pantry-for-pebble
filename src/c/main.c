@@ -79,7 +79,7 @@ static bool paging(void) {
 }
 static bool viewing(void) { return snapshot() && !ui.edit; }
 static bool checking_access(void) {
-  return ui.request && (!strcmp(ui.request,"shop") || !strcmp(ui.request,"rememberShop"));
+  return ui.request && !strcmp(ui.request,"rememberShop");
 }
 static bool reading_aisle(void) {
   return viewing() && list_page() && card.title[0] && ui.request &&
@@ -94,7 +94,7 @@ static void view_help(GContext *ctx) {
     return;
   }
   if (ui.permission[0]) {
-    line(ctx,186,22,"Back: enable cart",font,GColorYellow);
+    line(ctx,186,22,"Back: update sign-in",font,GColorYellow);
     line(ctx,205,22,"Select: refresh",font,GColorWhite);
     return;
   }
@@ -209,22 +209,13 @@ static void draw(Layer *self, GContext *ctx) {
   }
 
   if (ui.asking) {
-    if (ui.remember) {
-      line(ctx,0,58,"Remember shopping access?",medium,GColorYellow);
-      line(ctx,60,23,"This saved account",small,GColorWhite);
-      line(ctx,83,23,"Future solo trips",small,GColorWhite);
-      line(ctx,106,23,"Add, return and undo",small,GColorWhite);
-      line(ctx,129,23,"Shop on launch",small,GColorYellow);
-      line(ctx,157,33,"Select: remember",medium,GColorCyan);
-    } else {
-      line(ctx,0,32,"Enable cart?",medium,GColorYellow);
-      line(ctx,34,32,cart() ? "Current trip" : card.store,medium,GColorWhite);
-      line(ctx,69,24,"Add, return and undo",small,GColorWhite);
-      line(ctx,94,24,"This trip only",small,GColorYellow);
-      line(ctx,121,33,"Select: approve",medium,GColorCyan);
-      line(ctx,163,24,"Down: remember...",small,GColorCyan);
-    }
-    line(ctx,198,24,"Back: cancel",small,GColorWhite);
+    line(ctx,2,34,"Update sign-in?",medium,GColorYellow);
+    line(ctx,40,24,"This saved account",small,GColorWhite);
+    line(ctx,66,24,"Add, return and undo",small,GColorWhite);
+    line(ctx,94,23,"Now and on future",small,GColorYellow);
+    line(ctx,117,23,"solo trips",small,GColorYellow);
+    line(ctx,154,34,"Up: allow cart",medium,GColorCyan);
+    line(ctx,197,24,"Back: view only",small,GColorWhite);
     return;
   }
   if (!ui.request && (prompting() || approved())) {
@@ -526,7 +517,7 @@ static void receive(DictionaryIterator *it, void *ctx) {
   if (ui.request && seq==ui.seq) {
     // SHOP is a distinct, receipt-free response to an actual launch or
     // explicit opt-in. A refresh or one-trip approval cannot return it.
-    bool shop=checking_access(), saving=!strcmp(ui.request,"rememberShop");
+    bool saving=checking_access();
     if (open_trip && !strcmp(ui.request,"sync")) return;
     if (remembered) {
       bool item=!strcmp(state,"item"), done=!strcmp(state,"done");
@@ -539,8 +530,8 @@ static void receive(DictionaryIterator *it, void *ctx) {
       }
     }
     if ((!remembered && (view_sent==seq || saving) && (edit || dict_find(it,MESSAGE_KEY_Action))) ||
-        (shop && !strcmp(ui.token,field(it,MESSAGE_KEY_Action))) ||
-        ((view_sent==seq || shop) && (dict_find(it,MESSAGE_KEY_Undo) || dict_find(it,MESSAGE_KEY_Ref) ||
+        (saving && !strcmp(ui.token,field(it,MESSAGE_KEY_Action))) ||
+        ((view_sent==seq || saving) && (dict_find(it,MESSAGE_KEY_Undo) || dict_find(it,MESSAGE_KEY_Ref) ||
           dict_find(it,MESSAGE_KEY_Buzz) || dict_find(it,MESSAGE_KEY_Notice)))) { stop("invalid"); return; }
   }
   if (writing() && seq==ui.seq && !dict_find(it,MESSAGE_KEY_Title) &&
@@ -611,7 +602,16 @@ static void receive(DictionaryIterator *it, void *ctx) {
     return;
   }
   if (!snapshot()) { if (waiting || undoing || note) stop("unknown"); return; }
-  if (view) strcpy(ui.permission,hint+1);
+  if (view) {
+    strcpy(ui.permission,hint+1);
+    // Only an older saved login issues V on launch. A dismissed offer
+    // stays dismissed on refresh and browsing, not on a new launch.
+    if (seq==launch_sent) {
+      ui.asking=true;
+      ui.debounce=true;
+      guard_select();
+    }
+  }
   expiry = app_timer_register(ttl * 1000, expire, NULL);
   if (!expiry) { stop("expired"); return; }
   snprintf(card.store,sizeof card.store,"%s",field(it,MESSAGE_KEY_Store));
@@ -765,6 +765,7 @@ static void down(ClickRecognizerRef ref, void *ctx) {
   if (ui.held) return;
   held_in_queue=waiting!=0;
   key_down(key);
+  if (ui.asking && ui.debounce) ui.armed=false;
   if (undo_pick.phase==DEFER || undo_pick.phase==UNDOING) { ui.armed=false; return; }
   if (ui.menu) {
     // A disabled action cannot become armed when the last add replies.
@@ -867,8 +868,7 @@ static void up(ClickRecognizerRef ref, void *ctx) {
     layer_mark_dirty(layer);
   }
   // The SDK timer starts on release, not on a wall-clock second boundary.
-  if (acted && !select && ui.asking && ui.remember) ui.debounce=true;
-  if ((select || (acted && ui.asking)) && ui.debounce) guard_select();
+  if ((select || (acted && checking_access())) && ui.debounce) guard_select();
   if (acted) dispatch();
 }
 static void back(ClickRecognizerRef ref, void *ctx) {

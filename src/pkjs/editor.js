@@ -126,7 +126,11 @@ module.exports = function editor(port,nonce,nextScope,pinned) {
     action = last = null;
     return reader.interrupt(anchor); // Keep the scope pin and any unresolved POST target.
   }
-  // Keep the original account and scope pin, not the editor or its receipts.
-  function viewOnly() { interrupt(); return reader; }
-  return {run:run,close:reader.close,interrupt:interrupt,viewOnly:viewOnly};
+  // A watch restart can reuse the still-authorized phone transport, never
+  // the old view, row aliases, action or Undo. Do not lose an unresolved POST.
+  function reopen() {
+    if (interrupt() || uncertain) return null;
+    return editor(port,nonce,nextScope,pinned);
+  }
+  return {run:run,close:reader.close,interrupt:interrupt,reopen:reopen};
 };
