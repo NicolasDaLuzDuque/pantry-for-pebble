@@ -12,9 +12,15 @@ function credentials(input) {
     /^[\x21-\x7e]{1,256}$/.test(input.pass);
 }
 var caps = '/ocs/v2.php/cloud/capabilities';
+function supportedVersion(version) {
+  if (typeof version !== 'string') return false;
+  var parts = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)$/.exec(version);
+  // 0.39.0 is the first release to defer checklist and stock changes to trip finish.
+  return parts !== null && (Number(parts[1]) > 0 || Number(parts[2]) >= 39);
+}
 function compatible(data) {
   var pantry = data && data.capabilities && data.capabilities.pantry;
-  return pantry && pantry.version && pantry.version.string === '0.41.0' &&
+  return pantry && pantry.version && supportedVersion(pantry.version.string) &&
     Array.isArray(pantry.features) && ['shopping','stores','categories'].every(function(key) {
       return pantry.features.indexOf(key) >= 0;
     });

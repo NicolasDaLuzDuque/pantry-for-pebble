@@ -69,8 +69,8 @@ test('saved sign-in is part of the same app, not an installer or a diagnostic',(
     assert.match(markup,new RegExp('<[^>]*id="'+id+'"[^>]*hidden|<[^>]*hidden[^>]*id="'+id+'"'));
   for(const label of ['Remember sign-in','Use saved sign-in','Forget and disconnect'])assert.ok(markup.includes(label));
 });
-test('release metadata declares version 0.8.4',()=>{
-  assert.equal(require('../package.json').version,'0.8.4');
+test('release metadata declares version 0.8.5',()=>{
+  assert.equal(require('../package.json').version,'0.8.5');
 });
 test('one shopping setup, cart scope before approval and at deliberate sign-in',()=>{
   const markup=html.split('<body>')[1].split('<script>')[0];
@@ -95,7 +95,7 @@ test('one shopping setup, cart scope before approval and at deliberate sign-in',
   assert.match(note,/not.*same time/i);assert.match(note,/don.t share.*switch stores/i);
   assert.match(markup,/role="status"/);
   const digest=require('node:crypto').createHash('sha256').update(html.split('<script>')[1].split('</script>')[0]).digest('base64');
-  assert.equal(digest,'GnpVmjw837LxZWCszD8uYl4/IBwJR1wyegF30CpcqtA=','settings script unchanged from 0.8.3');
+  assert.equal(digest,'i/CWg75EGMTBDnwTsle3+Et4V13SdW9fL/PDLHDVi3o=','settings script matches reviewed 0.8.5');
   assert.match(html,/\[hidden\]\s*\{\s*display:\s*none\s*!important/);
   assert.deepEqual([...markup.matchAll(/\bid="(\w+)"/g)].map(m=>m[1]).sort(),
     'disconnect step title status server base savedOptions shop verify destination bound approval code cartScope proceed credentials access login pass connect privacy optIn returning restoreScope restore finish temporary saving save skip forgetting confirmForget keep retained forget check'.split(' ').sort());

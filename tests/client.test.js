@@ -7,13 +7,12 @@ const api='/ocs/v2.php/apps/pantry/api', current=api+'/shopping/sessions/current
 const house=api+'/houses/3', trip=house+'/shopping/sessions/71';
 const caps='/ocs/v2.php/cloud/capabilities', identity='/ocs/v2.php/cloud/user';
 const envelope=data=>JSON.stringify({ocs:{meta:{status:'ok',statuscode:200},data}});
-const stock=()=>({capabilities:{pantry:{version:{string:'0.41.0'},features:['shopping','stores','categories']}}});
-function fake() {
-  const calls=[];
+const stock=(string='0.41.0')=>({capabilities:{pantry:{version:{string},features:['shopping','stores','categories']}}});
+function fake(data=stock(), calls=[]) {
   const env = {Request,AbortController,setTimeout,clearTimeout,btoa, calls,crypto:require('node:crypto').webcrypto,
     fetch:async(url,options)=>{
       calls.push({url,options});
-      return {url,redirected:false,status:200,text:async()=>envelope(stock())};
+      return {url,redirected:false,status:200,text:async()=>envelope(data)};
     }};
   return env;
 }
@@ -34,6 +33,43 @@ test('anonymous preflight only', async () => {
     assert.equal((await result(done=>transport(env,s).open(done)))[0],'invalid');
   }
   assert.equal(env.calls.length,1);
+});
+
+function assertAnonymousPreflight(calls) {
+  assert.deepEqual(calls.map(({url,options})=>[url,options.method,options.headers.Authorization]),
+    [[base+caps+'?format=json','GET',undefined]]);
+}
+
+test('Pantry compatibility: anonymous preflight accepts stable releases at the floor and beyond', async t => {
+  for(const version of ['0.39.0','0.39.15','0.40.0','0.41.0','0.41.2','0.100.0','1.0.0','9007199254740993000.1.0']) {
+    await t.test(version, async()=>{
+      const env=fake(stock(version));
+      assert.equal((await result(done=>transport(env,base).open(done)))[0],'verified');
+      assertAnonymousPreflight(env.calls);
+    });
+  }
+});
+
+test('Pantry compatibility: unsupported capabilities never authorize private reads or writes', async t => {
+  const {features}=stock().capabilities.pantry;
+  const cases=[
+    ...['0.37.0','0.38.0','0.38.100','', 'v0.41.0','0.41','0.41.0.1','0.41.0junk',
+      '0.41.0-rc.1','0.41.0+build',' 0.41.0','0.41.0 ','0.41.0\n','0.41.0\r','0.41.0\u2028',
+      '00.41.0','0.041.0','0.41.00','-1.41.0','０.４１.０',null,41,['0.41.0']]
+      .map(string=>[JSON.stringify(string),{version:{string},features}]),
+    ['missing version',{features}], ['missing version string',{version:{major:0,minor:41,micro:0},features}],
+    ...features.map(key=>['missing '+key,{version:{string:'1.0.0'},features:features.filter(x=>x!==key)}]),
+    ['missing flags',{version:{string:'0.41.0'}}],
+    ['non-array flags',{version:{string:'0.41.0'},features:features.join(' ')}],
+  ];
+  for(const [label,pantry] of cases) await t.test(label,async()=>{
+    const env=fake({capabilities:{pantry}}),port=transport(env,base,true);
+    assert.equal((await result(done=>port.open(done)))[0],'unsupported');
+    assert.equal(port.authorize({...consent(),editConsent:true,returns:true}),false);
+    assert.equal((await result(done=>port.get(identity,done)))[0],'blocked');
+    assert.equal((await result(done=>port.change(3,71,85,'check',done)))[0],'blocked');
+    assertAnonymousPreflight(env.calls);
+  });
 });
 
 test('strict transport', async () => {
@@ -371,6 +407,24 @@ function boot(bundle=false,enableSaved=true,archiveJS,setup) {
   });
   return {events,out,env,watch,config,timers};
 }
+
+test('Pantry compatibility: rejected shopping sign-in never reaches a private endpoint', async()=>{
+  const missing=stock('1.0.0');missing.capabilities.pantry.features.pop();
+  for(const data of [stock('0.38.100'),stock('0.41.0\n'),missing]) {
+    const b=boot(!!process.env.BUNDLE,true,undefined,env=>{env.fetch=fake(data,env.calls).fetch;});
+    const {events,out,env,watch,config}=b;events.ready();
+    const check={...forms().check,edit:'cart-v2',idle:true},label='ABCDEF01';
+    assert.equal(await config(check),'unsupported');
+    assert.ok(!out.some(x=>x.State==='confirmCart'||x.Action));
+    const {idle,...proceed}=check;
+    assert.equal(await config({...proceed,op:'proceed',label}),'blocked');
+    assert.equal(await config({...consent(),op:'connect',ticket:check.ticket,label,editConsent:true,returns:true}),'blocked');
+    assert.equal(watch('sync',2).State,'setup');
+    for(const [i,op] of ['check','return','undo'].entries()) watch(op,3+i,proof(),op==='undo'?undefined:'a1:deadbeef');
+    assert.ok(!out.some(x=>x.Action));
+    assertAnonymousPreflight(env.calls);
+  }
+});
 async function integrated(bundle=false) {
   const {events,out,env,watch,config}=boot(bundle);
   assert.ok(events.configmessage && events.ready && !events.webviewclosed);
@@ -492,7 +546,7 @@ test('setup shows just one stage and distinguishes sign-in submission from authe
   assert.equal(get('access').disabled,true);assert.equal(get('base').value,'');assert.equal(get('verify').disabled,false);
 });
 test('phone recovery gives actionable errors and clears consent before retry',async()=>{
-  for(const [code,help] of [['offline',/connection/i],['timeout',/try again/i],['unsupported',/compatible/i],['blocked',/try again/i],['auth',/denied/i],['invalid',/address/i],['verified:BAD',/try again/i]]) {
+  for(const [code,help] of [['offline',/connection/i],['timeout',/try again/i],['unsupported',/Pantry 0\.39\.0 or later/i],['blocked',/try again/i],['auth',/denied/i],['invalid',/address/i],['verified:BAD',/try again/i]]) {
     const p=settings({},async()=>code),{get}=p;p.event.ready({target:'pkjs'});await flush();
     get('base').value=base+'/';get('verify').onclick();assert.equal(p.calls.length,0);
     assert.match(get('status').textContent,/https/i);
@@ -1212,6 +1266,59 @@ async function authorizeEdit(b) {
   assert.equal(await b.config({...login,editConsent:true,returns:true}),'linked');
   return prompt;
 }
+
+test('Pantry compatibility: 0.39.0 shopping sign-in reads, adds, returns and undoes against the live-trip schema',async()=>{
+  const data=stock('0.39.0'),pantry=data.capabilities.pantry;
+  Object.assign(pantry.version,{major:0,minor:39,micro:0,array:[0,39,0]});
+  pantry.features.push('shopping-item-selection');
+  const b=boot(!!process.env.BUNDLE,true,undefined,env=>{env.fetch=fake(data,env.calls).fetch;});
+  b.events.ready();await authorizeEdit(b);
+  assertAnonymousPreflight(b.env.calls);
+
+  // v0.39.0 ShoppingSessionService projects a separate trip log onto the same
+  // checklist rows; review omits checkedBy and uses the restock preview, while
+  // ShoppingSessionController adds restocks to /items and reports no stock change.
+  const {sim}=await testTrip();
+  const session={...sim.session,userId:sim.account};
+  const [carrots]=sim.cart[0].items,checked=new Set([carrots.id]);
+  const checklist=[carrots,...sim.items].map(row=>({...row,done:false,doneAt:null,doneBy:null,restock:null}));
+  const remaining=()=>checklist.filter(row=>!checked.has(row.id));
+  const posts=[];let seq=40;
+  b.env.fetch=async (url,options)=>{
+    b.env.calls.push({url,options});
+    const path=url.slice(base.length,-'?format=json'.length), cart=[...checked].map(id=>checklist.find(row=>row.id===id));
+    const reads={ [identity]:{id:sim.account}, [current]:session, [house+'/stores']:sim.stores,
+      [house+'/categories']:sim.categories, [trip+'/items']:remaining().map(row=>({...row,restocks:[]})),
+      [trip+'/review']:{stores:[{storeId:session.activeStoreId,items:cart,estimate:[],noPriceCount:cart.length,
+        billedTotal:null,billedCurrency:null}],grandTotal:[],uncheckedCount:remaining().length} };
+    let reply=reads[path];
+    if(options.method==='POST') {
+      posts.push(path);
+      const [,id,kind]=path.match(/\/items\/(\d+)\/(check|uncheck)$/);
+      if(kind==='check') checked.add(Number(id));else checked.delete(Number(id));
+      reply={success:true,restock:null,restocked:[],restockUndone:[],restockSync:[]};
+    }
+    return {url,status:200,redirected:false,text:async()=>envelope(reply)};
+  };
+  const send=async(op,token,ref)=>{const id=++seq;b.watch(op,id,token,ref);await flush();return b.out.find(x=>x.Seq===id);};
+  const initial=await send('sync');
+  assert.deepEqual([initial.Title,initial.Group,initial.Store,initial.Progress],['Pears','Produce','Market','1/4 here']);
+  assert.ok(initial.Action);assert.deepEqual(posts,[]);
+  assert.deepEqual(b.env.calls.slice(1).map(({url,options})=>[url,options.method,!!options.headers.Authorization]),
+    [identity,current,house+'/stores',house+'/categories',trip+'/items',trip+'/review',current,identity]
+      .map(path=>[base+path+'?format=json','GET',true]));
+
+  const added=await send('check',initial.Action,aisle(initial).selected.ref);
+  assert.equal(added.Buzz,1);assert.equal(added.Undo,'Pears');assert.equal(added.Progress,'2/4 here');
+  const review=await send('review');assert.deepEqual(aisle(review).rows.map(row=>row.title),['Carrots','Pears']);
+  const returned=await send('return',review.Action,aisle(review).selected.ref);
+  assert.equal(returned.Buzz,1);assert.equal(returned.Undo,'Pears');assert.equal(returned.Progress,'Cart 1/1');
+  const undone=await send('undo',returned.Action);
+  assert.equal(undone.Title,'Pears');assert.equal(undone.Progress,'0/4 here');assert.ok(!undone.Undo);
+  assert.equal((await send('review')).State,'empty');
+  assert.deepEqual(posts,['85/check','61/uncheck','85/uncheck'].map(path=>trip+'/items/'+path));
+});
+
 test('edit approval entirely separate from read only',async()=>{
   const b=boot(!!process.env.BUNDLE);b.events.ready();
   const {check,join}=forms();await b.config(check);const token=b.out.at(-1).Token;

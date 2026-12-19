@@ -19,7 +19,7 @@ with ZipFile(pbw) as archive:
     assert info['watchapp']['watchface'] is False
     assert info['displayName'] == 'Pantry for Pebble'
     assert b'rememberShop' in archive.read('pebble-js-app.js')
-    assert info['versionLabel'] == '0.8.4', f"Expected 0.8.4 PBW, got {info['versionLabel']}"
+    assert info['versionLabel'] == '0.8.5', f"Expected 0.8.5 PBW, got {info['versionLabel']}"
     binary = archive.read('emery/pebble-app.bin')
     assert all(t in binary for t in (b'Refreshing...', b'Checking access...'))
     assert all(text in binary for text in [b'approve',b'cancel',b'Compare code',b'Back: cancel',b'approveCart',b'Add, return and undo',b'Select: approve',b'Adding...',b'Undoing...',b'Verify cart'])
@@ -37,6 +37,7 @@ with ZipFile(pbw) as archive:
     assert all(term not in page for term in (b'Remember shopping access', b'View trip', b'Enable cart'))
     assert all(term in page and term in archive.read('pebble-js-app.js') for term in (b'saveShop', b'shop-v2'))
     assert b'I approved on my watch' in page and b'Sign-in sent' in page
+    assert b'Nextcloud Pantry 0.39.0 or later' in page
     assert all(text in page for text in [b'Check session', b'Session unknown', b'Temporary session', b'No temporary session', b'Setup in progress'])
     assert b'For a new sign-in, disconnect first' not in page
     assert b'localStorage' not in page + binary
