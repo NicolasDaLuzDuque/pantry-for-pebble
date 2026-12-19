@@ -258,17 +258,12 @@ test('expiry reset stops reads', async () => {
   }
 });
 
-test('offline fixture uses reader', async () => {
-  const {send,env}=app();
-  const first=await send('demo');assert.equal(first.Title,'Pears');assert.equal(first.Progress,'1/6 here');
-  assert.equal((await send('next')).Title,'Limes');assert.equal((await send('next')).Title,'Avocado');
-  assert.equal(first.Hint,'DEMO');assert.match((await send('next')).Title,/^Whole.*\.\.\.$/);
-  assert.equal((await send('sync')).Group,'Bakery');
-  assert.equal((await send('review')).Title,'Carrots');
-  assert.equal((await send('list')).Qty,'500 g');
-  assert.equal((await send('disconnect')).State,'setup');
-  assert.equal((await send('sync')).State,'setup');
-  assert.equal(env.calls.length,0);
+test('retired fixture commands are denied without setup, data or network',async()=>{
+  const b=boot(!!process.env.BUNDLE);b.events.ready();
+  for(const op of ['demo','sample','noTrip']){
+    assert.equal(await b.config({op}),'blocked');assert.equal(b.watch(op).State,'stale');
+  }
+  assert.equal(b.env.calls.length,0);assert.ok(!b.out.some(x=>x.Title||x.Hint));
 });
 function settings(input={},send=()=>Promise.resolve('verifiedEdit:'+proof().slice(0,8).toUpperCase()),probe=async()=>'none') {
   const ui={}; const event={};const calls=[],checks=[];const timers=new Map();
@@ -381,10 +376,7 @@ async function integrated(bundle=false) {
   assert.ok(events.configmessage && events.ready && !events.webviewclosed);
   events.ready();assert.equal(out.at(-1).State,'ready');
   assert.equal(watch('sync').State,'setup');
-  assert.equal(watch('demo',2).Hint,'DEMO');
-  assert.equal(watch('next',3).Title,'Limes');assert.equal(watch('next',31).Title,'Avocado');
-  assert.equal(watch('next',32).Group,'Bakery');
-  assert.equal(watch('review',4).Title,'Carrots');
+  assert.equal(watch('demo',2).State,'stale');
   assert.equal(watch('disconnect',5).State,'setup');
   assert.equal(env.calls.length,0);
   const {check,join}=forms();
@@ -462,7 +454,7 @@ test('settings exact CSP', async () => {
     assert.ok(csp.includes(`${name}-src 'sha256-${digest}'`));
   }
 });
-if(process.env.BUNDLE) test('packaged bridge gates account, offline shopping and cart',async()=>{
+if(process.env.BUNDLE) test('packaged bridge gates account, live shopping and cart',async()=>{
   const file='build/pebble-js-app.js';assert.ok(fs.existsSync(file),'Build the watchapp first');
   const js=fs.readFileSync(file,'utf8');
   assert.equal((js.match(/['"]POST['"]/g)||[]).length,1);
@@ -472,84 +464,16 @@ if(process.env.BUNDLE) test('packaged bridge gates account, offline shopping and
   assert.doesNotMatch(normalized.replace(storage,''),/\b(?:DELETE|PUT|PATCH|XMLHttpRequest|localStorage|sessionStorage|indexedDB|webviewclosed|openURL)\b/);
   const {events,watch,config,env}=boot(true);events.ready();
   const {check,join}=forms();assert.match(await config(check),/^verified:/);assert.equal(await config(join),'blocked');
-  assert.equal(watch('sync').State,'setup');assert.equal(watch('demo',2).Title,'Pears');
-  assert.equal(watch('review',3).Title,'Carrots');assert.equal(env.calls.length,1);
+  assert.equal(watch('sync').State,'setup');assert.equal(watch('demo',2).State,'stale');
+  assert.equal(watch('review',3).State,'setup');assert.equal(env.calls.length,1);
   assert.ok(!env.calls[0].options.headers.Authorization);
 });
-test('phone has no samples; underlying fixture operations remain offline',async()=>{
-  const bundle=!!process.env.BUNDLE;
-  const {events,out,env,watch,config}=boot(bundle);events.ready();
-const ui=settings({},config);assert.doesNotMatch(ui.html,/Send test trip to watch|id="sample"|id="noTrip"/);
-  assert.match(ui.html,/<section hidden[^>]*>[\s\S]*id="access"[\s\S]*<\/section>/);
-  ui.event.ready({target:'pkjs'});await flush();assert.equal(ui.calls.length,0);
-  for(const [id,state] of [['sample','item'],['noTrip','none'],['sample','item']]) {
-    assert.equal(await config({op:id}),'selected');
-    assert.deepEqual(out.at(-1),{State:'sample'});
-    const page=watch('sync');assert.equal(page.State,state);assert.equal(page.Hint,'DEMO');
-    if(state==='item') {assert.equal(page.Title,'Lemons');assert.equal(watch('review').Title,'Carrots');}
-    else assert.equal(watch('next').Title,undefined);
-    assert.equal(ui.calls.length,0);
+test('retired fixture commands cannot disturb a shopping grant or replace its current action',async()=>{
+  const c=await cartTrial(),p=await c.send('sync');
+  for(const op of ['demo','sample','noTrip']){
+    assert.equal(await c.config({op}),'blocked');assert.equal((await c.send(op)).State,'stale');
   }
-  assert.equal(watch('disconnect').State,'setup');assert.equal(env.calls.length,0);
-});
-test('settings and offline demo collect only current selection once',async()=>{
-  for(const sample of [true,false]) {
-    const {events,watch,env,config}=boot(!!process.env.BUNDLE);events.ready();
-    if(sample) assert.equal(await config({op:'sample'}),'selected');
-    const p=watch(sample?'sync':'demo');assert.equal(p.Title,sample?'Lemons':'Pears');
-    assert.equal(p.Progress,sample?'1/4 here':'1/6 here');
-    const page=watch('check',2,p.Token);
-    assert.equal(page.State,'item');assert.equal(page.Group,sample?'Bakery':'Produce');assert.equal(page.Progress,sample?'2/4 here':'2/6 here');
-    assert.equal(page.Buzz,1);assert.equal(page.Hint,'DEMO');assert.notEqual(page.Token,p.Token);
-    const replay=watch('check',3,p.Token);assert.equal(replay.State,'stale');assert.ok(!replay.Buzz);
-    assert.equal(watch('sync',4).Progress,sample?'2/4 here':'2/6 here');assert.equal(watch('review',5).Title,'Carrots');
-    assert.equal(watch('next',6).Title,p.Title);assert.equal(env.calls.length,0);
-  }
-});
-test('tokens reject replacement restart missing and previous views',async()=>{
-  const seen=new Set();
-  for(let restart=0;restart<3;restart++) {
-    const {events,watch,config,env}=boot(!!process.env.BUNDLE);events.ready();
-    for(const preset of ['demo','sample','sample']) {
-      if(preset==='sample') await config({op:preset});
-      const p=watch(preset==='demo'?'demo':'sync');assert.equal(p.Progress,preset==='sample'?'1/4 here':'1/6 here');
-      assert.ok(typeof p.Token==='string' && p.Token.length<=48);
-      assert.ok(!seen.has(p.Token),'reused demo token');
-      for(const token of [null,undefined,'',0,...seen]) {
-        assert.equal(watch('check',2,token).State,'stale');assert.equal(watch('undo',3,token).State,'stale');
-      }
-      seen.add(p.Token);
-      const nav=watch('next');assert.notEqual(nav.Token,p.Token);assert.equal(watch('check',4,p.Token).State,'stale');
-      const fresh=watch('sync');assert.equal(fresh.Progress,preset==='sample'?'1/4 here':'1/6 here');assert.notEqual(fresh.Token,nav.Token);
-      assert.equal(watch('check',5,fresh.Token).Title,preset==='sample'?'Oat milk':'Avocado');
-    }
-    assert.equal(env.calls.length,0);
-  }
-});
-test('named one-deep local undo through refresh cart completion and resets',async()=>{
-  const {events,watch,config,env}=boot(!!process.env.BUNDLE);events.ready();
-  await config({op:'sample'});let page=watch('sync');assert.ok(!page.Undo);
-  assert.equal(watch('undo',2,page.Token).State,'stale');
-  page=watch('check',3,page.Token);assert.equal(page.Undo,'Lemons');
-  const bread=page.Token;
-  page=watch('sync');assert.equal(page.Undo,'Lemons');assert.ok(!page.Buzz);
-  page=watch('review');assert.equal(page.Title,'Carrots');assert.equal(page.Undo,'Lemons');
-  assert.equal(watch('check',4,page.Token).State,'stale');
-  assert.equal(watch('undo',5,bread).State,'stale');
-  const cart=page.Token;page=watch('undo',6,cart);assert.equal(page.Title,'Lemons');
-  assert.equal(page.Progress,'1/4 here');assert.notEqual(page.Token,cart);assert.ok(!page.Buzz && !page.Undo);
-  assert.equal(watch('undo',7,cart).State,'stale');
-  for(let i=0;i<3;i++) {
-    const title=page.Title;page=watch('check',8+i,page.Token);
-    assert.equal(page.Undo,title);assert.equal(page.Buzz,1);
-  }
-  assert.equal(page.State,'done');assert.equal(page.Progress,'4/4 here');
-  const done=watch('sync');assert.equal(done.Undo,'Oat milk');
-  page=watch('undo',11,done.Token);assert.equal(page.Title,'Oat milk');assert.equal(page.Progress,'3/4 here');
-  assert.equal(watch('undo',12,page.Token).State,'stale');
-  const stale=watch('check',13,page.Token);await config({op:'sample'});
-  assert.ok(!watch('sync').Undo);assert.equal(watch('undo',14,stale.Token).State,'stale');
-  assert.equal(watch('sync').Progress,'1/4 here');assert.equal(env.calls.length,0);
+  assert.equal((await c.send('check',p.Action)).Buzz,1);assert.equal(c.posts.length,1);
 });
 test('setup shows just one stage and distinguishes sign-in submission from authentication',async()=>{
   const {get,approve,ask,proceed,page}=await openSettings();
@@ -729,7 +653,7 @@ test('preflight replay cancellation and expiry close both gates',async()=>{
   assert.equal(await cfg(proceed),'blocked');assert.equal(await cfg(a.check),'blocked');
   const c=forms();await cfg.stage(c);advance(120000);
   assert.equal(await cfg(c.join),'blocked');assert.equal((await send('sync')).State,'setup');
-  const d=forms();await cfg.stage(d);await cfg({op:'sample'});assert.equal(await cfg(d.join),'blocked');
+  const d=forms();await cfg.stage(d);await cfg({op:'disconnect'});assert.equal(await cfg(d.join),'blocked');
   const e=forms();await cfg(e.check);const req=notices.at(-1);
   await cfg({op:'disconnect'});assert.equal((await send('approve',req.Token)).State,'stale');
   assert.ok(env.calls.every(c=>!c.options.headers.Authorization));
@@ -1010,9 +934,9 @@ test('internal read approval reaches authenticated reads but no cart authority',
 test('superseding checks settle once; failed credential submission cannot replay approval',async()=>{
   const {cfg,env,notices}=app();let release,signal;const original=env.fetch;
   env.fetch=(...args)=>{signal=args[1].signal;return new Promise(resolve=>release=()=>resolve(original(...args)));};
-  const results=[];cfg(forms().check).then(x=>results.push(x));await cfg({op:'sample'});
+  const results=[];cfg(forms().check).then(x=>results.push(x));await cfg({op:'disconnect'});
   assert.ok(signal.aborted);release();await flush();assert.deepEqual(results,['blocked']);
-  assert.equal(notices.at(-1).State,'sample');env.fetch=original;
+  assert.equal(notices.at(-1).State,'setup');env.fetch=original;
   const a=forms();await cfg.stage(a);assert.equal(await cfg({...a.join,pass:''}),'blocked');
   assert.equal(await cfg(a.join),'blocked');assert.equal(notices.at(-1).State,'setup');
 });
@@ -1373,8 +1297,8 @@ for(const enabled of [true,false])test('status is exact and observational even a
     assert.equal(await b.config({op:'status',ticket:proof()}),'blocked');
     assert.deepEqual([...b.timers],timers);assert.equal(b.env.calls.length,calls);assert.equal(b.out.length,notices);
   }
-  await observe('none');const demo=b.watch('demo');await observe('none');assert.equal(b.watch('next').Hint,'DEMO');
-  assert.equal(demo.State,'item');b.watch('disconnect');
+  await observe('none');assert.equal(b.watch('demo').State,'stale');await observe('none');
+  b.watch('disconnect');
   const check={...forms().check,edit:'cart-v2'},network=b.env.fetch;let release;
   b.env.fetch=(...args)=>new Promise(resolve=>release=()=>resolve(network(...args)));
   const pending=b.config(check);await observe('pending');release();await pending;b.env.fetch=network;
@@ -1521,7 +1445,7 @@ test('edit synchronous read failure stops the batch without a stray GET or POST'
   }
 });
 test('edit resets abort both pending reads and discard late bodies and queued deadlines',async()=>{
-  for(const mode of ['cancel','disconnect','expire','deadline','sample']) for(const offset of [0,2,4,7,9,11]) {
+  for(const mode of ['cancel','disconnect','expire','deadline','watch']) for(const offset of [0,2,4,7,9,11]) {
     const c=await cartTrial(),card=await c.send('sync'),calls=holdRequests(c);
     const event=c.out.find(x=>x.State==='confirmCart').Token;
     c.watch('check',501,card.Action);
@@ -1533,6 +1457,7 @@ test('edit resets abort both pending reads and discard late bodies and queued de
     if(mode==='deadline')deadline();
     else if(mode==='expire')timer(600000)();
     else if(mode==='cancel')assert.equal(c.watch('cancel',502,event).State,'setup');
+    else if(mode==='watch')c.watch('disconnect',502);
     else await c.config({op:mode});
     assert.ok(pair.every(x=>x.signal.aborted));
     if(mode==='deadline') {
@@ -1546,7 +1471,7 @@ test('edit resets abort both pending reads and discard late bodies and queued de
     deadline();assert.equal(c.out.length,n);assert.equal(calls.length,offset+(mode==='deadline'?3:2));
     assert.equal(c.posts.length,offset>6?1:0);
     if(mode==='deadline'){c.watch('sync',503);assert.equal(calls.length,offset+4);assert.equal(calls.at(-1).method,'GET');await c.config({op:'disconnect'});}
-    else assert.equal(c.watch('sync',503).State,mode==='sample'?'item':'setup');
+    else assert.equal(c.watch('sync',503).State,'setup');
   }
 });
 test('edit denial or revoked membership cannot be masked by a failed sibling read',async()=>{
@@ -1844,24 +1769,9 @@ test('EDIT confirms exact scoped refs, not repeated labels, across three fresh a
   const restored=await c.send('undo',page.Action);assert.equal(aisle(restored).selected.ref,rows[2].ref);
   assert.notEqual(aisle(await (await cartTrial()).send('sync')).scope,aisle(restored).scope);
 });
-test('Back menu DEMO offers three produce rows then Bakery without touching settings sample',async()=>{
-  const b=boot(!!process.env.BUNDLE);let page=b.watch('demo');
-  const {rows,scope}=aisle(page);assert.equal(page.Progress,'1/6 here');
-  assert.deepEqual(rows.slice(0,3).map(x=>[x.title,x.qty,x.group]),[
-    ['Pears','3 pcs','Produce'],['Limes','3','Produce'],['Avocado','2','Produce']]);
-  for(let i=0;i<3;i++) {
-    page=b.watch('check',2+i,page.Token);assert.equal(page.Ref,rows[i].ref);
-    assert.equal(aisle(page).selected.ref,rows[i+1].ref);
-  }
-  assert.equal(page.Group,'Bakery');assert.equal(page.Progress,'4/6 here');
-  await b.config({op:'sample'});const sample=b.watch('sync');
-  assert.equal(sample.Title,'Lemons');assert.equal(sample.Progress,'1/4 here');
-  assert.notEqual(aisle(sample).scope,scope);assert.equal(b.watch('check',8,page.Token).State,'stale');
-  assert.equal(b.env.calls.length,0);
-});
-test('check requires both current action and issued scoped ref, even in DEMO',async()=>{
-  const c=await cartTrial(),demo=boot(!!process.env.BUNDLE);
-  for(const [b,page] of [[c,await c.send('sync')],[demo,demo.watch('demo')]]) {
+test('check requires both current action and issued scoped ref',async()=>{
+  const c=await cartTrial();
+  for(const [b,page] of [[c,await c.send('sync')]]) {
     const {rows}=aisle(page);const token=page.Action||page.Token;
     for(const Ref of [null,'','other:00000001',aisle(page).scope+':deadbeef']) {
       b.watch('check',22,token,Ref);await flush();assert.equal(b.out.at(-1).State,'stale');
@@ -1870,9 +1780,9 @@ test('check requires both current action and issued scoped ref, even in DEMO',as
     assert.equal(b.out.at(-1).Ref,rows[0].ref);c.posts.length=0;
   }
 });
-test('EDIT and DEMO bind skipped picks and named undo to explicit refs, not phone cursor',async()=>{
-  const c=await cartTrial(),demo=boot(!!process.env.BUNDLE);
-  for(const [b,page] of [[c,await c.send('sync')],[demo,demo.watch('demo')]]) {
+test('EDIT bind skipped picks and named undo to explicit refs, not phone cursor',async()=>{
+  const c=await cartTrial();
+  for(const [b,page] of [[c,await c.send('sync')]]) {
     const {rows}=aisle(page), token=page.Action||page.Token;
     const send=async(op,n,key,ref)=>{b.watch(op,n,key,ref);await flush();return b.out.at(-1);};
     const first=await send('check',100,token,rows[0].ref);
@@ -1884,7 +1794,6 @@ test('EDIT and DEMO bind skipped picks and named undo to explicit refs, not phon
     assert.equal(aisle(restored).selected.ref,rows[2].ref);
   }
   assert.deepEqual(c.posts.map(x=>x.url),['85/check','92/check','92/uncheck'].map(path=>base+trip+'/items/'+path+'?format=json'));
-  assert.equal(demo.env.calls.length,0);
 });
 test('window edges page from local focus, invalidate old tokens and never accept out-of-window refs',async()=>{
   const c=await cartTrial();c.sim.items=Array.from({length:25},(_,i)=>({...c.sim.items[0],id:501+i,name:'Row '+i}));
@@ -1943,9 +1852,9 @@ test('cart window binds distinct refs, store labels and denies cross-list checks
   assert.equal((await c.send('check',cart.Action,rows[1].ref)).State,'stale');
   assert.equal((await c.send('undo',cart.Action)).Title,'Pears');
 });
-test('selected return is independent of Undo in EDIT and DEMO; stale and cross-view refs fail',async()=>{
-  const c=await cartTrial(),demo=boot(!!process.env.BUNDLE);
-  for(const [b,p] of [[c,await c.send('sync')],[demo,demo.watch('demo')]]) {
+test('selected return is independent of Undo in EDIT; stale and cross-view refs fail',async()=>{
+  const c=await cartTrial();
+  for(const [b,p] of [[c,await c.send('sync')]]) {
     let seq=500;
     const send=async(op,page,ref)=>{b.watch(op,++seq,page.Action||page.Token,ref);await flush();return b.out.at(-1);};
     const got=await send('check',p,aisle(p).selected.ref),cart=await send('review',got);
@@ -1961,7 +1870,6 @@ test('selected return is independent of Undo in EDIT and DEMO; stale and cross-v
     assert.equal((await send('review',undone)).State,'empty');
   }
   assert.deepEqual(c.posts.map(x=>x.url),['85/check','61/uncheck','85/uncheck'].map(path=>base+trip+'/items/'+path+'?format=json'));
-  assert.equal(demo.env.calls.length,0);
 });
 test('cart return requires current eligible membership, positive result and exact delta',async()=>{
   for(const kind of ['foreign','other store','revoked','renamed','lost','missing','collateral','ok']) {

@@ -15,10 +15,12 @@ with ZipFile(pbw) as archive:
     assert info['targetPlatforms'] == ['emery']
     assert info['watchapp']['watchface'] is False
     assert info['displayName'] == 'Pantry for Pebble'
-    assert info['versionLabel'] == '0.8.0'
+    assert info['versionLabel'] == '0.8.1'
     binary = archive.read('emery/pebble-app.bin')
     assert all(text in binary for text in [b'approve',b'cancel',b'Compare code',b'Back: cancel',b'approveCart',b'Add, return and undo',b'Select: approve',b'Adding...',b'Undoing...',b'Verify cart'])
-    assert b'Offline demo' in binary
+    assert all(text in binary for text in [b'launch',b'shop',b'Enable cart',b'No saved login',b'Saved login invalid',b'Storage unavailable'])
+    assets = binary + archive.read('pebble-js-app.js') + archive.read('pebble-js-app.js.map') + archive.read('settings.html')
+    assert all(term not in assets.lower() for term in [b'demo',b'notrip',b'fixture.js',b'avocado',b'lemons'])
     assert not any(text in binary for text in [b'READ ONLY', b'EDIT CART', b'EDIT: ADD + RETURN'])
     assert all(text in binary for text in [b'View only', b'Trip changed or locked', b'Check phone; reconnect', b'Solo trip only', b'Trip changed'])
     page = archive.read('settings.html')

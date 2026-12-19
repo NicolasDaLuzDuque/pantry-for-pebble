@@ -3,8 +3,8 @@ var client = require('./client');
 var canReturn = require('./model').canReturn;
 // Only the approved edit path installs this policy. Pin the first observed
 // active trip even if the remaining GETs fail. A null trip before it is OK.
-module.exports = function editor(port,nonce,nextScope) {
-  var pinned, action, snapshot, last, uncertain, changed;
+module.exports = function editor(port,nonce,nextScope,pinned) {
+  var action, snapshot, last, uncertain, changed;
   function observe(session,uid,scope) {
     if (session.userId !== uid || session.memberIds.length !== 1 || session.memberIds[0] !== uid ||
         (!session.allStores && session.stores.length > 1)) throw {state:'solo'};
@@ -126,5 +126,7 @@ module.exports = function editor(port,nonce,nextScope) {
     action = last = null;
     return reader.interrupt(anchor); // Keep the scope pin and any unresolved POST target.
   }
-  return {run:run,close:reader.close,interrupt:interrupt};
+  // Keep the original account and scope pin, not the editor or its receipts.
+  function viewOnly() { interrupt(); return reader; }
+  return {run:run,close:reader.close,interrupt:interrupt,viewOnly:viewOnly};
 };

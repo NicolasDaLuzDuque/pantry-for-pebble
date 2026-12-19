@@ -44,9 +44,14 @@ test('LIVE PILOT labels the stock Android limits before address entry, not produ
   assert.ok(above.includes('LIVE PILOT'));assert.ok(above.includes('not verified on Android'));
   assert.ok(above.includes('not production'));assert.ok(above.includes('limited account'));
 });
+test('phone explains automatic viewing and separate watch approval before saving',()=>{
+  const notice=html.split('id="saving"')[1].split('id="save"')[0];
+  assert.match(notice,/open.*watch.*view.*automatically/i);
+  assert.match(notice,/Back.*Enable cart.*approve/i);
+});
 test('saved sign-in pilot is the same app, not an installer or a diagnostic',()=>{
   const pkg = JSON.parse(require('node:fs').readFileSync('package.json','utf8'));
-  assert.equal(pkg.version,'0.8.0');
+  assert.equal(pkg.version,'0.8.1');
   assert.equal(pkg.pebble.uuid,'a4ad7e26-caac-44ff-82b5-6115509b0424');
   assert.equal(pkg.pebble.displayName,'Pantry for Pebble');
   assert.deepEqual(pkg.pebble.usesPermissions,['Internet']);
@@ -79,7 +84,7 @@ test('one shopping setup, cart scope before approval and at deliberate sign-in',
   assert.match(note,/not.*same time/i);assert.match(note,/don.t share.*switch stores/i);
   assert.match(markup,/role="status"/);
   const digest=require('node:crypto').createHash('sha256').update(html.split('<script>')[1].split('</script>')[0]).digest('base64');
-  assert.equal(digest,'sFBEhcmnND5zBPfyT42d1EJDjCC9mfgPFliFIQfh8LY=','0.8.0 settings script pinned');
+  assert.equal(digest,'sFBEhcmnND5zBPfyT42d1EJDjCC9mfgPFliFIQfh8LY=','0.8.1 settings script pinned');
   assert.match(html,/\[hidden\]\s*\{\s*display:\s*none\s*!important/);
   assert.deepEqual([...markup.matchAll(/\bid="(\w+)"/g)].map(m=>m[1]).sort(),
     'disconnect step title status server base savedOptions use shop verify destination bound approval code viewScope cartScope proceed credentials access login pass connect privacy optIn returning restoreScope restore finish temporary saving save skip forgetting confirmForget keep retained forget check'.split(' ').sort());

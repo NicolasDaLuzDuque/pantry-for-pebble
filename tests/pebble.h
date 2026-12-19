@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <time.h>
 #include <string.h>
 typedef int Window,Layer,GContext,GColor,AppMessageResult;
 typedef void *ClickRecognizerRef;
@@ -37,6 +38,11 @@ static void graphics_fill_rect(GContext *c,GRect r,int radius,int corners){for(i
 static void vibes_short_pulse(void){buzzes++;}
 typedef struct {unsigned due;void (*fn)(void*);void *ctx;} AppTimer;
 static unsigned clock_ms;static AppTimer timers[16];
+static inline uint16_t time_ms(time_t *sec,uint16_t *ms){
+  if(sec)*sec=1700000000+clock_ms/1000;
+  if(ms)*ms=clock_ms%1000;
+  return clock_ms%1000;
+}
 static AppTimer *app_timer_register(unsigned delay,void (*fn)(void*),void *ctx){
   for(int i=0;i<16;i++)if(!timers[i].fn){timers[i]=(AppTimer){clock_ms+delay,fn,ctx};return timers+i;}
   abort();

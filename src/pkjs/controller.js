@@ -5,7 +5,7 @@ var client = require('./client');
 var SAVED_SIGN_IN = true;
 module.exports = function controller(env, notify) {
   var prefs = SAVED_SIGN_IN ? require('./remember')(env) : null;
-  var draft, draftTimer, expectedUser, removal;
+  var draft, draftTimer, expectedUser, removal, auto;
   function retireRemoval() {
     if (removal) env.clearTimeout(removal.timer);
     removal = null;
@@ -31,7 +31,7 @@ module.exports = function controller(env, notify) {
     draft = {ticket:msg.ticket,label:msg.label,base:msg.base,login:msg.login,pass:msg.pass,since:now()};
     var armed = draftTimer = env.setTimeout(function(){ if (armed === draftTimer) discard(); },120000);
   }
-  var deadline, overrun, editing, demo, port, gate, sessionEvent, reader, expiry, started, duration;
+  var deadline, overrun, editing, port, gate, sessionEvent, reader, expiry, started, duration;
   function now() { return env.now ? env.now() : Date.now(); }
   function expired() {
     var age = now()-started;
@@ -48,17 +48,23 @@ module.exports = function controller(env, notify) {
     }, ms);
   }
   // Check again after every await: app timers can be suspended with the phone.
+  function ended() {
+    if (expired()) return 'expired';
+    if (auto && auto.raw !== prefs.snapshot()) return 'replaced';
+  }
   function bound(active) {
     function guard(fn) {
       return function(){
         var args = Array.prototype.slice.call(arguments), done = args.pop();
         if (active !== port) return;
-        if (expired()) return done('expired');
+        var stop = ended();
+        if (stop) return done(stop);
         var turn = overrun;
         if (turn && turn(fn === active.change)) return;
         args.push(function(error,data) {
           if (active !== port || turn !== overrun) return;
-          if (expired()) return done('expired');
+          var stop = ended();
+          if (stop) return done(stop);
           if (!error && args[0] === '/ocs/v2.php/cloud/user') {
             // Validate the canonical account before the first trip request.
             if (expectedUser && (!data || data.id !== expectedUser)) return done('auth');
@@ -79,17 +85,21 @@ module.exports = function controller(env, notify) {
     if (deadline !== undefined) env.clearTimeout(deadline);
     deadline = overrun = undefined;
   }
-  function reset() {
-    var pending = gate && gate.pending;
-    retireRemoval();
-    discard();
+  function endAccess() {
     stopDeadline();
     if (expiry !== undefined) env.clearTimeout(expiry);
     expiry = undefined;
     if (reader) reader.close();
     else if (port) port.close();
-    demo = editing = false;
-    reader = port = gate = sessionEvent = expectedUser = null;
+    editing = false;
+    auto = reader = port = sessionEvent = expectedUser = null;
+  }
+  function reset() {
+    var pending = gate && gate.pending;
+    retireRemoval();
+    discard();
+    endAccess();
+    gate = null;
     if (pending) pending('blocked');
   }
   // Non-secret freshness tag, not an authorization mechanism. The timestamp
@@ -105,11 +115,6 @@ module.exports = function controller(env, notify) {
       salt = Date.now().toString(36)+'-'+parts[0].toString(36)+parts[1].toString(36)+parts[2].toString(36);
     }
     return salt+'-'+(++serial).toString(36);
-  }
-  function loadDemo(preset) {
-    reset();
-    demo = true;
-    reader = require('./fixture')(preset,nextToken);
   }
   // The phone creates a correlation ticket. PKJS creates a separate public
   // comparison label and one-use watch event ID. Neither attests the origin.
@@ -131,15 +136,10 @@ module.exports = function controller(env, notify) {
     // existing deadline/operation guards. Never expose a grant or its scope.
     if (msg && msg.op === 'status') {
       if (!exact(msg,'op')) return reply('blocked');
-      var status = expired() || demo ? 'none' : gate ? 'pending' : reader ? 'temporary' : 'none';
+      var status = expired() ? 'none' : gate || (auto && auto.opening) ? 'pending' : reader ? 'temporary' : 'none';
       return reply(prefs && status !== 'pending' ? status+':'+prefs.read().state : status);
     }
     if (expired()) reset();
-    if (exact(msg,'op') && (msg.op === 'sample' || msg.op === 'noTrip')) {
-      loadDemo(msg.op);
-      notify({State:'sample'});
-      return reply('selected');
-    }
     if (exact(msg,'op') && msg.op === 'disconnect') {
       reset(); notify({State:'setup'}); return reply('disconnected');
     }
@@ -167,7 +167,9 @@ module.exports = function controller(env, notify) {
         if (!draft.validated || deadline !== undefined) return reply('notReady');
         var candidate = draft;
         discard();
-        return reply(prefs.save(candidate));
+        var outcome = prefs.save(candidate);
+        if (outcome === 'saved') expectedUser = candidate.uid;
+        return reply(outcome);
       }
     }
     if (msg.op === 'abandon' && exact(msg,'op ticket') && gate && gate.ticket === msg.ticket) {
@@ -180,7 +182,8 @@ module.exports = function controller(env, notify) {
     var cart = (idle || exact(msg,'base edit op ticket')) && msg.edit === 'cart-v2';
     if (msg.op === 'verify' && (exact(msg,'base op ticket') || cart || saved)) {
       // Legacy forms may supersede an unfinished setup, never a live grant.
-      if (reader && !demo) return reply('temporary');
+      if (auto && auto.opening) return reply('pending');
+      if (reader) return reply('temporary');
       if (idle && gate) return reply('pending');
       var selected = saved ? prefs.read().record : null;
       if (saved && (!selected || msg.base !== selected.base)) return reply('blocked');
@@ -248,12 +251,72 @@ module.exports = function controller(env, notify) {
       if (reply('linked') !== false && event === sessionEvent) notify({State:'linked',Token:event});
     } else reply('blocked');
   }
-  function watch(op, reply, token, ref) {
-    if (op === 'disconnect') reset();
-    if (op === 'demo') {
-      loadDemo();
-      op = 'sync';
+  // Only a native launch can start a saved read. PKJS ready, ordinary sync,
+  // configuration status and page visibility never consult the network for it.
+  function launch(reply,scope,seq) {
+    var result = prefs ? prefs.read() : {state:'unavailable'};
+    if (!result.record) {
+      if (scope) reset();
+      return reply({State:result.state === 'empty' ? 'noLogin' :
+        result.state === 'invalid' ? 'badSave' : 'noStorage'});
     }
+    var account = result.record;
+    if (scope) {
+      // Promotion consumes the local ticket, not the read session's age.
+      // A new connection and editor must observe the exact approved scope.
+      if (auto.raw !== JSON.stringify(account)) { reset(); return reply({State:'replaced'}); }
+      reader.close();
+      reader = null;
+    } else arm(600000);
+    auto = {raw:JSON.stringify(account),opening:true,promoting:!!scope,seq:seq};
+    expectedUser = account.uid;
+    var active = port = transport(env,account.base,!!scope);
+    active.open(function(state){
+      if (port !== active) return;
+      var error = ended();
+      if (error) { reset(); return reply({State:error}); }
+      if (state !== 'verified' || !active.authorize({base:account.base,login:account.login,pass:account.pass,
+          consent:true,editConsent:!!scope,returns:!!scope})) {
+        reset(); return reply({State:state === 'verified' ? 'blocked' : state});
+      }
+      editing = !!scope;
+      reader = editing ? require('./editor')(bound(active),function(){return challenge(null,null).event;},nextToken,scope) : client(bound(active),{
+        observe:function(session,uid,scope){ auto.scope = scope; },
+        capture:function(){}
+      },nextToken);
+      watch('sync',reply);
+    });
+  }
+  function watch(op, reply, token, ref, seq) {
+    if (['launch','shop','sync','cancel','disconnect','approve','approveCart','check','return','undo',
+         'list','review','prev','next'].indexOf(op) < 0) return reply({State:'stale'});
+    if (op === 'launch') {
+      if (token !== undefined || ref !== undefined) return reply({State:'stale'});
+      if (expired()) reset();
+      if (gate) return reply({State:'busy'});
+      if (auto && auto.opening && !auto.promoting) {
+        // A retransmission already has a reply pending. A reopened watch
+        // cannot accept that Seq: retire only the obsolete saved read,
+        // not an independently prepared Forget, and revalidate from scratch.
+        if (seq !== undefined && seq === auto.seq) return;
+        endAccess();
+        return launch(reply,null,seq);
+      }
+      if (reader && !auto && !expectedUser) {
+        // A warm temporary login may be a different account. Keep only its
+        // read access and original lifetime across a native restart.
+        discard();
+        stopDeadline();
+        if (!port.viewOnly()) { reset(); return reply({State:'blocked'}); }
+        if (editing) reader = reader.viewOnly();
+        else reader.interrupt();
+        editing = false;
+        return watch('sync',reply);
+      }
+      reset();
+      return launch(reply,null,seq);
+    }
+    if (op === 'disconnect') reset();
     if (expired()) { reset(); return reply({State:'expired'}); }
     if (op === 'cancel') {
       if (!token || token !== (gate ? gate.event : sessionEvent)) return reply({State:'stale'});
@@ -265,7 +328,18 @@ module.exports = function controller(env, notify) {
       gate.phase = 'approved';
       return reply({State:gate.edit?'approvedCart':'approved'});
     }
+    if (op === 'shop') {
+      if (!auto || !auto.scope || auto.opening || editing || deadline !== undefined ||
+          !auto.ticket || token !== auto.ticket || ref !== undefined) return reply({State:'stale'});
+      auto.ticket = null;
+      var age = now()-auto.issued;
+      if (!(age >= 0 && age < 120000)) return reply({State:'stale'});
+      if (ended()) { reset(); return reply({State:'replaced'}); }
+      return launch(reply,auto.scope);
+    }
     if (!reader) return reply({State:'setup'});
+    if (auto && (op === 'sync' || op === 'next' || op === 'prev' || op === 'list' || op === 'review')) auto.ticket = null;
+    if (auto && auto.raw !== prefs.snapshot()) { reset(); return reply({State:'replaced'}); }
     // A watch that lost its write reply has already dropped the queue.
     // Supersede even an in-flight precheck before starting a fresh read.
     var lost = editing && op === 'sync' && token === 'recover';
@@ -295,7 +369,7 @@ module.exports = function controller(env, notify) {
       var start = now();
       function timeout() {
         if (overrun !== checkTime) return;
-        if (editing) return transient('timeout');
+        if (editing && !(auto && auto.opening)) return transient('timeout');
         reset();
         reply({State:'timeout'});
       }
@@ -308,8 +382,8 @@ module.exports = function controller(env, notify) {
       overrun = checkTime;
       deadline = env.setTimeout(timeout,write?45000:18000);
     }
-    if ((!demo && op === 'sync') || editRequest) budget(editRequest);
-    if (!editing && !demo && (op === 'check' || op === 'undo' || op === 'return')) return reply({State:'stale'});
+    if (op === 'sync' || editRequest) budget(editRequest);
+    if (!editing && (op === 'check' || op === 'undo' || op === 'return')) return reply({State:'stale'});
     function deliver(page) {
       // Validation requires the full, authenticated, scoped edit snapshot.
       // Only a separate deliberate phone action can commit the draft.
@@ -317,6 +391,7 @@ module.exports = function controller(env, notify) {
         if (op === 'sync' && page.Title && page.Hint === 'EDIT' && draft.uid) draft.validated = true;
         else discard();
       }
+      if (auto && auto.opening && !page.Title) { reset(); return reply(page); }
       if (editing && (page.State === 'offline' || page.State === 'timeout') && !recovering)
         return transient(page.State);
       stopDeadline();
@@ -328,11 +403,15 @@ module.exports = function controller(env, notify) {
       }
       if (editing && ['solo','replaced','closed'].indexOf(page.State) >= 0) reset();
       if (page.State === 'auth' || page.State === 'expired' || page.State === 'blocked') reset();
-      if (demo) page.Hint = 'DEMO';
-      else if (reader && page.Title) page.Token = Math.floor((duration - (now()-started))/1000);
+      if (auto) auto.opening = false;
+      if (auto && page.Title && !editing) {
+        try { auto.issued = now(); auto.ticket = challenge(null,null).event; page.Hint = 'V'+auto.ticket; }
+        catch (ignore) { reset(); return reply({State:'blocked'}); }
+      }
+      if (reader && page.Title) page.Token = Math.floor((duration - (now()-started))/1000);
       reply(page);
     }
-    if (demo || editing) reader.run(op,deliver,token,ref);
+    if (editing) reader.run(op,deliver,token,ref);
     else reader.run(op,deliver,null,false,ref);
   }
   return {watch:watch,config:config};

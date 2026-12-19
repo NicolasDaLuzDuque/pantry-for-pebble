@@ -25,19 +25,19 @@ static void show(void){receive(&in,NULL);paint();}
 #define B "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 #define C "cccccccccccccccccccccccccccccccc"
 #define D "dddddddddddddddddddddddddddddddd"
-static void start(bool demo){
+static void start(bool shortTTL){
   advance(800);sync_now();page("Pear","3","trip\t0\t4" ALL,"1/5 here");
-  if(demo){STR(Hint,"DEMO");STR(Token,A);}else{STR(Hint,"EDIT");STR(Action,A);}
+  STR(Hint,"EDIT");STR(Action,A);if(shortTTL)NUM(Token,60);
   show();sends=buzzes=0;
 }
 #define NEXT "\nb00000002\tFruit\tLime\t2" R3 R4
 #define LAST "\nb00000003\tFruit\tBerry\t1 kg" R4
-static void ack(const char *token,const char *name,const char *ref,bool demo){
-  if(demo){STR(Hint,"DEMO");STR(Token,token);}else{STR(Hint,"EDIT");STR(Action,token);}
+static void ack(const char *token,const char *name,const char *ref,bool shortTTL){
+  STR(Hint,"EDIT");STR(Action,token);if(shortTTL)NUM(Token,60);
   STR(Undo,name);STR(Ref,ref);NUM(Buzz,1);
 }
-static void first(bool demo){page("Lime","2","trip\t0\t3" NEXT,"2/5 here");ack(B,"Pear","trip:00000001",demo);}
-static void burst(bool demo){start(demo);click("select");advance(630);click("select");advance(630);click("select");}
+static void first(bool shortTTL){page("Lime","2","trip\t0\t3" NEXT,"2/5 here");ack(B,"Pear","trip:00000001",shortTTL);}
+static void burst(bool shortTTL){start(shortTTL);click("select");advance(630);click("select");advance(630);click("select");}
 static void mixed_trip(void){
   const char *names[]={"Pear","Rice","Soap"}, *qty[]={"3","1 kg","2 bars"};
   const char *groups[]={"Fruit","Grains","Bath"};
@@ -76,20 +76,20 @@ static void consistent_rows(void){
   }
 }
 #define R5 "\nb00000005\tDairy\tMilk\t1 L"
-static void five(bool demo){
+static void five(bool shortTTL){
   advance(800);sync_now();page("Pear","3","trip\t0\t5" ALL R5,"0/5 here");
-  if(demo){STR(Hint,"DEMO");STR(Token,A);}else{STR(Hint,"EDIT");STR(Action,A);}
+  STR(Hint,"EDIT");STR(Action,A);if(shortTTL)NUM(Token,60);
   show();sends=buzzes=0;
 }
-static void skip_pending(bool demo){
-  five(demo);click("select");advance(630);move_key("down");
+static void skip_pending(bool shortTTL){
+  five(shortTTL);click("select");advance(630);move_key("down");
   CHECK(active("Berry") && sends==1 && SENT(Ref,"trip:00000001"));
   click("select");CHECK(active("Bun") && label("Adding Berry")>=0 && label("2 pending")>=0);
   move_key("up");CHECK(active("Lime") && sends==1 && label("0/5 here")>=0);
-  page("Lime","2","trip\t0\t4" NEXT R5,"1/5 here");ack(B,"Pear","trip:00000001",demo);show();
+  page("Lime","2","trip\t0\t4" NEXT R5,"1/5 here");ack(B,"Pear","trip:00000001",shortTTL);show();
   CHECK(active("Lime") && sends==2 && SENT(Ref,"trip:00000003") && SENT(Token,B) && buzzes==1);
   page("Bun","","trip\t1\t3\nb00000002\tFruit\tLime\t2" R4 R5,"2/5 here");STR(Group,"Bread");
-  ack(C,"Berry","trip:00000003",demo);show();
+  ack(C,"Berry","trip:00000003",shortTTL);show();
   CHECK(active("Lime") && label("2/5 here")>=0 && sends==2 && buzzes==2 && !ui.request);
   back(NULL,NULL);paint();CHECK(active("Undo Berry"));click("select");CHECK(SENT(Op,"undo") && SENT(Token,C));
 }
@@ -178,10 +178,10 @@ static void cart_returns(void){
   advance(700);click("select");CHECK(SENT(Op,"return") && SENT(Ref,"trip-c:00000001"));
   first(false);show();CHECK(label("Queue stopped")>=0 && buzzes==1 && !eligible());
   advance(700);click("select");
-  page("Pear","3","trip-c\t0\t1" CART1,"Cart 1/1");STR(State,"cart");STR(Hint,"DEMO");STR(Token,A);show();
+  page("Pear","3","trip-c\t0\t1" CART1,"Cart 1/1");STR(State,"cart");STR(Hint,"EDIT");STR(Action,A);show();
   advance(700);click("select");CHECK(SENT(Op,"return") && label("Finishing...")>=0);
-  memset(&in,0,sizeof in);NUM(Seq,ui.seq);STR(State,"empty");STR(Title,"Cart empty");STR(Hint,"DEMO");
-  STR(Token,B);NUM(Buzz,1);STR(Ref,"trip-c:00000001");show();
+  memset(&in,0,sizeof in);NUM(Seq,ui.seq);STR(State,"empty");STR(Title,"Cart empty");STR(Hint,"EDIT");
+  NUM(Token,60);STR(Action,B);NUM(Buzz,1);STR(Ref,"trip-c:00000001");show();
   CHECK(label("Returned Pear")>=0 && label("Cart empty")>=0 && !eligible() && buzzes==2);
 }
 static void cart_burst(void){
@@ -206,8 +206,8 @@ static void cart_burst(void){
   }
 }
 static void same_menu(void){
-  for(int demo=0;demo<2;demo++) {
-    burst(demo);back(NULL,NULL);paint();
+  for(int shortTTL=0;shortTTL<2;shortTTL++) {
+    burst(shortTTL);back(NULL,NULL);paint();
     CHECK(ui.menu && menu_rows()==5 && !ui.line && active("Undo Berry"));
     CHECK(label("Newest addition")==-1 && label("Select: confirm")==-1 && label("Back: dismiss")==-1);
     const char *rows[]={"Undo Berry","Cart review","Refresh","Disconnect","Exit"};
@@ -239,13 +239,13 @@ static void menu_actions(void){
   CHECK(active("Undo Pear") && sends==1 && eligible());back(NULL,NULL);paint();CHECK(active("Lime") && sends==1);
 }
 static void cancel_tail(void){
-  for(int demo=0;demo<2;demo++) {
-    burst(demo);back(NULL,NULL);paint();CHECK(active("Undo Berry") && sends==1);
+  for(int shortTTL=0;shortTTL<2;shortTTL++) {
+    burst(shortTTL);back(NULL,NULL);paint();CHECK(active("Undo Berry") && sends==1);
     back(NULL,NULL);paint();CHECK(active("Bun") && waiting==3);
     back(NULL,NULL);paint();click("select");CHECK(active("Berry") && waiting==2 && sends==1);
     click("select");CHECK(waiting==2 && active("Berry"));
-    first(demo);show();CHECK(sends==2 && SENT(Op,"check") && SENT(Ref,"trip:00000002") && active("Berry"));
-    page("Berry","1 kg","trip\t0\t2" LAST,"3/5 here");ack(C,"Lime","trip:00000002",demo);show();
+    first(shortTTL);show();CHECK(sends==2 && SENT(Op,"check") && SENT(Ref,"trip:00000002") && active("Berry"));
+    page("Berry","1 kg","trip\t0\t2" LAST,"3/5 here");ack(C,"Lime","trip:00000002",shortTTL);show();
     CHECK(sends==2 && !waiting && active("Berry") && eligible() && !strcmp(row(0),"Undo Lime"));
   }
   cart_page(A);click("select");back(NULL,NULL);paint();CHECK(label("Returning Pear")>=0 && label("Undo Pear")==-1);
@@ -302,24 +302,24 @@ static void menu_guard(void){
   first(false);show();up(NULL,"select");paint();CHECK(sends==3 && !waiting && active("Lime") && eligible());
 }
 static void inflight_undo(void){
-  for(int demo=0;demo<2;demo++) for(int timing=0;timing<4;timing++) {
-    start(demo);click("select");back(NULL,NULL);
-    if(timing==1){first(demo);show();}
+  for(int shortTTL=0;shortTTL<2;shortTTL++) for(int timing=0;timing<4;timing++) {
+    start(shortTTL);click("select");back(NULL,NULL);
+    if(timing==1){first(shortTTL);show();}
     paint();CHECK(active("Undo Pear"));
-    if(timing==2){down(NULL,"select");first(demo);show();advance(800);up(NULL,"select");paint();}
+    if(timing==2){down(NULL,"select");first(shortTTL);show();advance(800);up(NULL,"select");paint();}
     else if(timing==3){
-      first(demo);show();CHECK(active("Undo Pear"));back(NULL,NULL);paint();
+      first(shortTTL);show();CHECK(active("Undo Pear"));back(NULL,NULL);paint();
       CHECK(sends==1 && active("Lime") && eligible());continue;
     }else click("select");
     if(!timing){
       CHECK(sends==1 && label("Undo requested")>=0 && label("Pear")>=0 && !buzzes);
       advance(700);click("select");back(NULL,NULL);paint();CHECK(waiting==1 && sends==1 && label("Undo requested")>=0);
-      first(demo);show();
+      first(shortTTL);show();
     }
     CHECK(!waiting && sends==2 && SENT(Op,"undo") && SENT(Token,B) && SENT(Ref,"") && label("Undoing...")>=0);
-    first(demo);NUM(Seq,ui.seq-1);show();CHECK(sends==2 && label("Undoing...")>=0);
+    first(shortTTL);NUM(Seq,ui.seq-1);show();CHECK(sends==2 && label("Undoing...")>=0);
     down(NULL,"select");page("Pear","3","trip\t0\t4" ALL,"1/5 here");
-    if(demo){STR(Hint,"DEMO");STR(Token,C);}else{STR(Hint,"EDIT");STR(Action,C);}
+    STR(Hint,"EDIT");STR(Action,C);if(shortTTL)NUM(Token,60);
     show();up(NULL,"select");paint();click("select");
     CHECK(sends==2 && !eligible() && active("Pear") && label("Undone Pear")>=0 && !ui.request);
   }
@@ -452,8 +452,8 @@ static void normal_shopping(void){
   stop("setup");sync_now();memset(&in,0,sizeof in);NUM(Seq,ui.seq);STR(State,"done");STR(Title,"All collected");
   STR(Progress,"4/4 here");NUM(Token,300);STR(Hint,"EDIT");show();
   CHECK(label("4/4 here")>=0 && label("All collected")>=0 && label("EDIT  /  4/4 here")==-1);
-  start(true);CHECK(label("DEMO")>=0 && label("Select to add")>=0);back(NULL,NULL);paint();
-  CHECK(label("PANTRY   /   DEMO")>=0);back(NULL,NULL);paint();
+  start(true);CHECK(label("DEMO")==-1 && label("Select to add")>=0);back(NULL,NULL);paint();
+  CHECK(label("Pantry")>=0);back(NULL,NULL);paint();
 }
 static void locked_shopping(void){
   start(false);sync_now();page("Pear","3","trip\t0\t4" ALL,"1/5 here");show();
@@ -478,7 +478,7 @@ static void locked_shopping(void){
     CHECK(label(messages[i])>=0 && !snapshot() && !eligible());
     CHECK(label("Select to add")==-1 && label("Select to return")==-1);
     if(i==3) CHECK(label("View only")>=0 && label("Check phone; reconnect")>=0);
-    if(i<2) CHECK(label("Reconnect in settings")>=0);
+    if(i<2) CHECK(label(i ? "Select: reload trip" : "Use a solo trip")>=0);
     if(i==2) CHECK(label("Check phone. Do not retry.")>=0);
   }
   stop("setup");advance(700);
@@ -696,7 +696,65 @@ static void recovery_warning(void){
     CHECK(!lost_count && !stopped && !ui.request && label("Pear")==-1 && !eligible());
   }
 }
+static void approval_boundary(void){
+  for(int fault=0;fault<7;fault++) {
+    stop("noLogin");advance(800);paint();click("select");CHECK(SENT(Op,"launch"));
+    if(fault){
+      page("Pear","3","trip\t0\t4" ALL,"1/5 here");STR(Hint,"V" A);show();advance(800);
+      if(fault==1){click("select");CHECK(SENT(Op,"sync"));}
+      else if(fault==6){back(NULL,NULL);paint();move_key("down");move_key("down");click("select");CHECK(SENT(Op,"sync"));}
+      else {
+        back(NULL,NULL);paint();click("select");advance(700);click("select");CHECK(SENT(Op,"shop"));
+        if(fault==5){
+          int before=sends;memset(&in,0,sizeof in);STR(State,"ready");show();connection(true);advance(1000);
+          CHECK(sends==before && ui.request && !strcmp(ui.request,"shop"));
+          memset(&in,0,sizeof in);STR(State,"setup");show();
+        }
+      }
+    }
+    page("Pear","3","trip\t0\t4" ALL,"1/5 here");STR(Hint,"EDIT");STR(Action,fault==2 ? A : B);
+    if(fault==3) STR(Undo,"Old");
+    if(fault==4) NUM(Buzz,1);
+    show();CHECK(!ui.edit && !ui.token[0] && !eligible() && !snapshot());
+  }
+  stop("setup");advance(800);
+}
+static void saved_launch(void){
+  pebble_main();sync_now();uint32_t old=ui.seq;
+  advance(3100);memset(&ui,0,sizeof ui);pebble_main();
+  sends=0;connection(true);advance(850);CHECK(sends==1 && SENT(Op,"launch") && SENT(Token,"") && SENT(Ref,""));
+  page("Pear","3","trip\t0\t4" ALL,"1/5 here");NUM(Seq,old);STR(Hint,"V" D);show();
+  CHECK(ui.seq!=old && ui.request && !ui.permission[0] && !snapshot());
+  memset(&in,0,sizeof in);STR(State,"ready");show();advance(900);CHECK(sends==1);
+  page("Pear","3","trip\t0\t4" ALL,"1/5 here");STR(Hint,"V" A);show();
+  CHECK(label("View only")>=0 && label("Back: enable cart")>=0 && !ui.edit);
+  click("select");CHECK(sends==2 && SENT(Op,"sync") && SENT(Token,""));
+  page("Pear","3","trip\t0\t4" ALL,"1/5 here");STR(Hint,"V" B);show();advance(700);
+  back(NULL,NULL);paint();CHECK(active("Enable cart") && menu_rows()==5);
+  click("select");CHECK(sends==2 && label("Add, return and undo")>=0 && label("Select: approve")>=0);
+  click("select");CHECK(sends==2);back(NULL,NULL);paint();CHECK(active("Pear") && !ui.edit);
+  advance(700);back(NULL,NULL);paint();click("select");advance(700);click("select");
+  CHECK(sends==3 && SENT(Op,"shop") && SENT(Token,B) && SENT(Ref,""));
+  down(NULL,"select");page("Pear","3","trip\t0\t4" ALL,"1/5 here");STR(Hint,"EDIT");STR(Action,C);show();
+  advance(700);up(NULL,"select");CHECK(sends==3 && ui.edit && !waiting && !eligible());
+  click("select");CHECK(sends==4 && SENT(Op,"check") && SENT(Token,C));first(false);show();
+  stop("setup");advance(800);paint();CHECK(label("Disconnected")>=0 && label("No saved login")==-1);
+  // A phone-side disconnect while the watch is open must stay disconnected.
+  sends=0;connection(false);connection(true);advance(1000);memset(&in,0,sizeof in);STR(State,"ready");show();
+  CHECK(!sends && !ui.request);click("select");CHECK(sends==1 && SENT(Op,"launch"));
+  memset(&in,0,sizeof in);STR(State,"noLogin");NUM(Seq,ui.seq);show();advance(800);
+  memset(&in,0,sizeof in);STR(State,"ready");show();CHECK(!ui.request && is("noLogin"));
+  CHECK(label("No saved login")>=0);back(NULL,NULL);paint();
+  CHECK(active("Refresh") && label("Exit")>=0);click("select");CHECK(SENT(Op,"launch"));
+  memset(&in,0,sizeof in);STR(State,"badSave");NUM(Seq,ui.seq);show();CHECK(label("Saved login invalid")>=0);
+  advance(800);click("select");CHECK(SENT(Op,"launch"));memset(&in,0,sizeof in);STR(State,"noStorage");NUM(Seq,ui.seq);show();
+  CHECK(label("Storage unavailable")>=0);advance(800);click("select");
+  page("Pear","3","trip\t0\t4" ALL,"1/5 here");STR(Hint,"DEMO");STR(Token,A);show();CHECK(!snapshot() && !eligible());
+  stop("setup");advance(800);
+}
 int main(void){
+  saved_launch();
+  approval_boundary();
   same_menu();
   menu_actions();
   menu_drain();
@@ -803,13 +861,19 @@ int main(void){
       case 5:connection(false);connection(true);break;
       case 6:dropped(1,NULL);break;
       case 7:out_failed(&out,1,NULL);break;
-      case 8:advance(5000);break;
+      case 8:advance(67000);break;
       case 9:STR(State,"unknown");NUM(Seq,ui.seq);show();break;
     }
     paint();CHECK(!ui.request && !eligible() && sends==2 && label("Queue stopped")>=0);
     CHECK(label("Pear")==-1 && label("Lime")>=0 && label("Berry")>=0);
     STR(State,"ready");show();advance(1000);CHECK(sends==2 && !ui.request && buzzes==1);
-    click("select");CHECK(sends==3 && SENT(Op,"sync") && SENT(Ref,""));
+    // Reconciliation anchors the highlighted Bun, not a pending write target.
+    bool recover=fault==1 || fault>=5;
+    CHECK((lost_count!=0)==recover);
+    click("select");
+    CHECK(sends==3 && SENT(Op,"sync") && SENT(Ref,recover?"trip:00000004":""));
+    CHECK(SENT(Token,recover?"recover":""));
+    if(recover){memset(&in,0,sizeof in);NUM(Seq,ui.seq);STR(State,"setup");show();}
   }
   start(true);click("select");advance(630);
   down(NULL,"select");advance(850);up(NULL,"select");paint();
@@ -817,9 +881,9 @@ int main(void){
   advance(700);down(NULL,"select");first(true);show();advance(800);up(NULL,"select");paint();
   CHECK(active("Lime") && sends==1 && !ui.request && eligible());
   sync_now();down(NULL,"select");page("Berry","1 kg","trip\t1\t3" NEXT,"2/5 here");
-  STR(Hint,"DEMO");STR(Token,C);show();up(NULL,"select");paint();
+  STR(Hint,"EDIT");STR(Action,C);show();up(NULL,"select");paint();
   CHECK(sends==1 && !ui.request && active("Berry"));
-  sync_now();page("Lime","2","trip\t0\t3" NEXT,"2/5 here");STR(Hint,"DEMO");STR(Token,D);
+  sync_now();page("Lime","2","trip\t0\t3" NEXT,"2/5 here");STR(Hint,"EDIT");STR(Action,D);
   receive(&in,NULL);down(NULL,"select");paint();up(NULL,"select");
   CHECK(sends==1 && !ui.request && active("Lime"));
   click("select");CHECK(sends==2 && SENT(Op,"check") && SENT(Token,D));

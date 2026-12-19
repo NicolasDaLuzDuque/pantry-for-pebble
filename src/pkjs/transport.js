@@ -48,6 +48,10 @@ module.exports = function transport(env, base, editMode) {
     while (active.length) if (!active.pop().cancel()) ok = false;
     return ok;
   }
+  function viewOnly() {
+    editable = false;
+    return interrupt();
+  }
   function close() {
     auth = null;
     closed = true;
@@ -125,7 +129,7 @@ module.exports = function transport(env, base, editMode) {
       done(error || (verified ? 'verified' : 'unsupported'));
     });
   }
-  return {open:open, close:close, interrupt:interrupt, authorize:authorize, get:privateGet, change:change};
+  return {open:open, close:close, interrupt:interrupt, viewOnly:viewOnly, authorize:authorize, get:privateGet, change:change};
 };
 module.exports.valid = valid;
 module.exports.credentials = credentials;

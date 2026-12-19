@@ -83,7 +83,7 @@ test('remember: separate opt-in and final save only after a validated active tri
   assert.equal(await ordinary.status(),'temporary:empty');
 });
 test('remember: never save on failed validation, cancellation, timeout, replacement or stale intent',async()=>{
-  for(const fault of ['denied','solo','redirect','invalid','none','disconnect','cancel','suspended','rollback','replaced','demo','interrupted']){
+  for(const fault of ['denied','solo','redirect','invalid','none','disconnect','cancel','suspended','rollback','replaced','watchExit','interrupted']){
     const store=prefs(),{b,msg,save,ask}=await initiate(store),c=await cartTrial(b);
     if(fault==='denied')c.sim.status=401;
     if(fault==='solo')c.sim.session.memberIds.push('second');
@@ -98,7 +98,7 @@ test('remember: never save on failed validation, cancellation, timeout, replacem
     if(fault==='cancel')b.watch('cancel',7,ask.Token);
     if(fault==='suspended')b.advance(120000);
     if(fault==='rollback')b.advance(-1);
-    if(fault==='demo')b.watch('demo');
+    if(fault==='watchExit')b.watch('disconnect');
     if(fault==='replaced')store.map.set(key,'another');
     assert.notEqual(await b.config(save),'saved',fault);assert.deepEqual(store.writes,[],fault);
     assert.equal(c.posts.length,0);assert.ok(!JSON.stringify(b.out).includes(msg.pass));
@@ -444,17 +444,18 @@ test('remember: no fallback to browser storage without the supported PKJS shim',
 if(process.env.PANTRY_UPGRADE==='1')test('remember: archived upgrade and stock shim across replaced VM contexts',async()=>{
   const {execFileSync}=require('node:child_process'),fs=require('node:fs'),vm=require('node:vm');
   const path=require('node:path'),candidate='build/'+path.basename(process.cwd())+'.pbw';
-  const prior='../../final/Pantry-for-Pebble-0.7.2.pbw';
+  const workspace=process.env.PANTRY_ARCHIVE_ROOT||'../..';
+  const prior=path.join(workspace,'final/Pantry-for-Pebble-0.7.2.pbw');
   const zip=(file,part)=>execFileSync('unzip',['-p',file,part],{encoding:'utf8'});
   assert.equal(require('node:crypto').createHash('sha256').update(fs.readFileSync(prior)).digest('hex'),
     'f130b1d42b437dfffdbbd00d1785480e69f5055d3e99c9de0d987f6ce30f2534');
   const a=JSON.parse(zip(prior,'appinfo.json')),b=JSON.parse(zip(candidate,'appinfo.json'));
   for(const field of ['uuid','displayName','usesPermissions','targetPlatforms','messageKeys','configPage'])assert.deepEqual(a[field],b[field]);
-  assert.equal(b.versionLabel,'0.8.0');assert.equal(a.versionLabel,'0.7.2');
+  assert.equal(b.versionLabel,'0.8.1');assert.equal(a.versionLabel,'0.7.2');
   assert.equal(zip(candidate,'settings.html'),fs.readFileSync('settings.html','utf8'));
   const commit='aa974e3c254be34e2346d9dd92037bf133f5bde2';
   const file='libpebble3/src/androidMain/kotlin/io/rebble/libpebblecommon/js/WebViewJSLocalStorageInterface.kt';
-  const kotlin=execFileSync('git',['-C','../../companion-candidate/source','show',commit+':'+file],{encoding:'utf8'});
+  const kotlin=execFileSync('git',['-C',path.join(workspace,'companion-candidate/source'),'show',commit+':'+file],{encoding:'utf8'});
   const install=new vm.Script(kotlin.match(/\bINSTALL_JS: String = """([\s\S]+?)"""\.trimIndent\(\)/)[1]);
   const stores=new Map();
   function replace(pbw,enabled,scope){
@@ -482,10 +483,242 @@ if(process.env.PANTRY_UPGRADE==='1')test('remember: archived upgrade and stock s
   const disabled=replace(candidate,false);assert.equal(await disabled.status(),'none');assert.equal(disabled.env.calls.length,0);
   const fresh=replace(candidate,true);assert.equal(await fresh.status(),'none:saved');
   assert.equal(fresh.watch('check',7,priorItem.Action).State,'setup');assert.equal(fresh.env.calls.length,0);
+  const cold=await launchTrial(null,replace(candidate,true)),view=await cold.send('launch');
+  assert.equal(view.Title,'New trip');assert.ok(!view.Action&&!view.Undo);assert.match(view.Hint,/^V/);
+  assert.ok((await cold.send('shop',view.Hint.slice(1))).Action);assert.equal(cold.posts.length,0);
   const {msg}=await grant(fresh,'view');assert.equal(await fresh.config(msg),'linked');
   const read=await cartTrial(fresh);assert.equal((await read.send('sync')).Action,undefined);assert.equal(read.posts.length,0);
   assert.equal(await fresh.config(await prepare(fresh)),'forgotten');
   assert.equal(await replace(candidate,true).status(),'none:empty');assert.equal(stores.get(a.uuid).size,0);
+});
+async function launchTrial(store,b=runtime(store)){
+  const publicGet=boot(bundle).env.fetch,c=await cartTrial(b),privateGet=b.env.fetch,requests=[];
+  const offset=b.out.length?Math.max(0,...b.out.map(x=>x.Seq||0)):0;let seq=offset+1000;
+  c.send=async(op,token,ref)=>{const id=++seq;c.watch(op,id,token,ref);await flush();return c.out.find(x=>x.Seq===id);};
+  b.env.fetch=async(url,opt)=>{
+    requests.push({url,opt});
+    if(url===base+caps+'?format=json')return publicGet(url,opt);
+    // Route the second trip to the same simulated backend with different rows.
+    const response=await privateGet(url.replace('/sessions/72/','/sessions/71/'),opt);
+    return {...response,url};
+  };
+  c.sim.session.id=72;c.sim.items[0].name='New trip';c.requests=requests;return c;
+}
+test('launch: saved account after a completed trip and cold runtime opens the new trip read-only',async()=>{
+  const store=prefs(),{b,save,msg}=await initiate(store),prior=await cartTrial(b);
+  let p=await prior.send('sync');assert.equal(await b.config(save),'saved');
+  const action=p.Action,ref=p.Rows;
+  for(let i=0;i<3;i++)p=await prior.send('check',p.Action);
+  assert.equal(p.State,'done');assert.ok(p.Undo);
+  const c=await launchTrial(store);assert.equal(await c.status(),'none:saved');
+  assert.equal(c.watch('sync',80).State,'setup','0.8.1 plain sync reproduces the cold setup page');
+  assert.equal(c.requests.length,0);assert.equal(await c.config({op:'launch'}),'blocked');
+  const view=await c.send('launch');assert.equal(view.State,'item');assert.equal(view.Title,'New trip');
+  assert.ok(!view.Action&&!view.Undo&&!view.Buzz&&view.Rows!==ref);assert.match(view.Hint,/^V[a-f0-9]{32}$/);
+  assert.equal(c.requests.length,9);assert.ok(c.requests[0].url===base+caps+'?format=json');
+  c.requests.forEach(({url,opt},i)=>{assert.equal(opt.method,'GET');assert.equal(opt.redirect,'error');assert.equal(opt.credentials,'omit');
+    assert.ok(url.startsWith(base+'/ocs/'));assert.equal(!!opt.headers.Authorization,i!==0);});
+  assert.ok(c.requests.some(x=>x.url.includes('/sessions/72/items?')));
+  for(const op of ['check','undo','return'])assert.equal((await c.send(op,action)).State,'stale');
+  assert.equal(c.posts.length,0);assert.deepEqual(store.writes,['set']);
+  for(const s of [msg.pass,msg.login,msg.base])assert.ok(!JSON.stringify(c.out).includes(s));
+});
+function saved(){const store=prefs();store.map.set(key,record());return store;}
+test('launch: extra app fields or config messages never start saved access or promote it',async()=>{
+  const c=await launchTrial(saved());
+  const malformed=async(Op,Token)=>{
+    const n=c.requests.length;
+    for(const extra of [{State:'ready'},{Action:proof()},{login:'unexpected'}]){
+      c.events.appmessage({payload:{Op,Seq:700,Token,...extra}});await flush();
+      assert.equal(c.requests.length,n);
+    }
+    assert.equal(await c.config({op:Op,token:Token,ticket:proof()}),'blocked');assert.equal(c.requests.length,n);
+  };
+  await malformed('launch');const view=await c.send('launch');await malformed('shop',view.Hint.slice(1));
+  assert.equal((await c.send('shop',view.Hint.slice(1))).Hint,'EDIT');assert.equal(c.posts.length,0);
+});
+test('launch: promotion must not turn a timed out approval into delayed edit access',async()=>{
+  const c=await launchTrial(saved()),view=await c.send('launch');let release;
+  c.sim.intercept=()=>new Promise(r=>release=r);c.watch('shop',701,view.Hint.slice(1));await flush();
+  const before=c.requests.length;const deadline=[...c.timers].find(([,delay])=>delay===18000)[0];
+  deadline();assert.equal(c.requests.length,before);release();await flush();
+  assert.equal(c.out.at(-1).State,'timeout');assert.equal(c.timers.size,0);
+  assert.equal(await c.status(),'none:saved');assert.ok(!c.out.some(x=>x.Action));
+});
+test('launch: unavailable, empty, corrupt, no trip, auth and network states stay distinct and retryable',async()=>{
+  for(const [fault,state] of Object.entries({empty:'noLogin',invalid:'badSave',unavailable:'noStorage',none:'none',
+    auth:'auth',redirect:'blocked',offline:'offline',issuer:'auth',unsupported:'unsupported'})){
+    const store=saved(),c=await launchTrial(store),fetch=c.env.fetch;
+    if(fault==='empty')store.map.delete(key);if(fault==='invalid')store.map.set(key,'invalid');
+    if(fault==='unavailable')c.env.__localStorageShimmed=false;
+    if(fault==='none')c.sim.session=null;if(fault==='auth')c.sim.status=401;if(fault==='issuer')c.sim.account='other';
+    if(fault==='redirect')c.env.fetch=async(...args)=>({...await fetch(...args),redirected:true});
+    if(fault==='offline')c.env.fetch=async()=>{throw Error('offline');};
+    if(fault==='unsupported')c.env.fetch=async(...args)=>({...await fetch(...args),text:async()=>envelope({})});
+    assert.equal((await c.send('launch')).State,state,fault);assert.equal(c.posts.length,0);
+    if(['auth','issuer'].includes(fault))assert.equal(c.requests.length,2);
+    if(['empty','invalid','unavailable'].includes(fault))assert.equal(c.requests.length,0);
+    assert.equal(c.out.length,2);assert.deepEqual(store.writes,[]);assert.equal(c.timers.size,0,fault);
+    assert.equal(c.watch('sync',99).State,'setup');
+    if(fault==='offline'){c.env.fetch=fetch;assert.equal((await c.send('launch')).Title,'New trip');}
+  }
+});
+test('launch: saved startup cannot displace manual setup or a live temporary grant; malformed inputs are inert',async()=>{
+  const store=saved(),b=runtime(store);const {msg}=await grant(b,'view');
+  assert.equal(b.watch('launch',404).State,'busy');assert.equal(await b.config(msg),'linked');
+  const c=await launchTrial(store,b);assert.equal((await c.send('launch','recover')).State,'stale');
+  assert.equal((await c.send('launch',undefined,'bad')).State,'stale');assert.equal(c.requests.length,0);
+  const temp=runtime(prefs()),a=await grant(temp);await temp.config(a.msg);const t=await cartTrial(temp);
+  assert.equal((await t.send('sync')).Hint,'EDIT');assert.equal(t.trace.length,8);
+  assert.equal((await t.send('launch')).Title,'Pears');assert.equal(await temp.status(),'temporary:empty');
+});
+test('launch: even a still-live temporary account keeps its read and TTL but loses all prior cart authority',async()=>{
+  const b=runtime(prefs());let now=20;b.env.now=()=>now;
+  await b.config((await grant(b)).msg);const c=await cartTrial(b);
+  const item=await c.send('sync'),receipt=await c.send('check',item.Action);assert.ok(receipt.Undo);
+  now+=60000;
+  for(const op of ['launch','sync','review','list']){
+    const page=await c.send(op);assert.ok(page.Title);assert.equal(page.Token,540);
+    assert.ok(!page.Hint&&!page.Action&&!page.Undo&&!page.Buzz,op);
+  }
+  assert.equal((await c.send('undo',receipt.Action)).State,'stale');assert.equal(c.posts.length,1);
+});
+test('launch: a watch restart during saved approval or edit cancels the old operation before another request',async()=>{
+  for(const step of ['shop','check']){
+    const c=await launchTrial(saved()),view=await c.send('launch');
+    const token=step==='shop'?view.Hint.slice(1):(await c.send('shop',view.Hint.slice(1))).Action;
+    let release;const network=c.env.fetch;
+    c.env.fetch=(url,opt)=>{const response=network(url,opt);c.env.fetch=network;return new Promise(r=>release=()=>r(response));};
+    c.watch(step,880,token);await flush();assert.ok(release);
+    const reopened=await c.send('launch');assert.match(reopened.Hint||'',/^V/);assert.ok(!reopened.Action&&!reopened.Undo);
+    const count=c.requests.length;release();await flush();assert.equal(c.requests.length,count);
+    assert.equal(c.posts.length,0);assert.ok(!c.out.find(x=>x.Seq===880));
+    assert.equal((await c.send(step,token)).State,'stale');
+  }
+});
+// Let a canceled request resolve anyway, as a suspended WebView might.
+async function heldLaunch(c,seq,stage){
+  const fetch=c.env.fetch,index=c.requests.length+stage,held={};
+  c.env.fetch=(url,opt)=>{
+    const n=c.requests.length,r=fetch(url,opt);
+    if(n!==index)return r;
+    c.env.fetch=fetch;held.signal=opt.signal;
+    return new Promise(resolve=>held.release=()=>resolve(r));
+  };
+  c.watch('launch',seq);await flush();assert.ok(held.release);
+  held.timers=[...c.timers.keys()];return held;
+}
+test('launch: reopening supersedes a held first saved read, only the new Seq gets a validated view',async()=>{
+  for(const stage of [0,1,7,8]){
+    const store=saved(),c=await launchTrial(store),a=await heldLaunch(c,88,stage);
+    assert.equal(await c.status(),'pending');const start=c.requests.length;
+    c.sim.session.id=71;c.sim.items[0].name='Latest trip';
+    c.watch('launch',90);await flush();
+    const b=c.out.find(p=>p.Seq===90);assert.equal(b.State,'item');assert.equal(b.Title,'Latest trip');
+    assert.ok(a.signal.aborted);assert.match(b.Hint,/^V[0-9a-f]{32}$/);assert.ok(!b.Action&&!b.Undo&&!b.Buzz);
+    const reads=c.requests.slice(start);assert.equal(reads.length,9);
+    assert.equal(reads[0].url,base+caps+'?format=json');assert.ok(!reads[0].opt.headers.Authorization);
+    assert.equal(reads[1].url,base+identity+'?format=json');assert.ok(reads[1].opt.headers.Authorization);
+    assert.ok(reads.some(x=>x.url.includes('/sessions/71/items?')));
+    a.release();for(const timer of a.timers)timer();await flush();
+    assert.deepEqual(c.out.filter(x=>x.Seq),[b]);assert.equal(c.requests.length,start+9);
+    assert.deepEqual([...c.timers.values()],[600000]);assert.equal(await c.status(),'temporary:saved');
+    assert.ok(c.requests.every(x=>x.opt.method==='GET'));assert.equal(c.posts.length,0);assert.deepEqual(store.writes,[]);
+    assert.ok((await c.send('shop',b.Hint.slice(1))).Action);assert.equal(c.posts.length,0);
+  }
+});
+test('launch: replacement is bounded, canceled timers and late reads cannot settle the next launch',async()=>{
+  for(const fault of ['preflight','deadline','disconnect','forget','denied']){
+    const store=saved(),c=await launchTrial(store),a=await heldLaunch(c,88,8);
+    const intent=fault==='forget'?await prepare(c):null;
+    if(fault==='denied')c.sim.account='other';
+    const b=await heldLaunch(c,90,fault==='preflight'?0:1);
+    const count=c.requests.length;assert.ok(a.signal.aborted&&!b.signal.aborted);
+    a.release();for(const timer of a.timers)timer();await flush();
+    assert.equal(c.requests.length,count);assert.equal(await c.status(),'pending');assert.ok(!b.signal.aborted);
+    assert.equal(c.out.filter(x=>x.Seq).length,0);
+    if(fault==='disconnect')assert.equal(await c.config({op:'disconnect'}),'disconnected');
+    else if(intent)assert.equal(await c.config(intent),'forgotten');
+    else if(fault!=='denied'){
+      const delay=fault==='preflight'?8000:18000;
+      [...c.timers].find(([,ms])=>ms===delay)[0]();
+    }
+    if(fault!=='denied')assert.ok(b.signal.aborted);
+    b.release();await flush();assert.equal(c.requests.length,count);assert.equal(c.timers.size,0);
+    const reset=intent||fault==='disconnect';
+    assert.deepEqual(c.out.filter(x=>x.Seq),reset?[]:[{Seq:90,State:fault==='denied'?'auth':'timeout'}]);
+    assert.ok(!c.out.some(x=>x.Action||x.Rows));assert.equal(c.posts.length,0);
+    assert.equal(await c.status(),intent?'none:empty':'none:saved');
+  }
+});
+test('launch: stale preflight and reads cannot continue after disconnect, Forget, record change or suspended expiry',async()=>{
+  for(const stage of [0,1,7])for(const fault of ['disconnect','forget','replace','expired','rollback']){
+    const store=saved(),c=await launchTrial(store);let now=1000;c.env.now=()=>now;
+    let release,signal;const fetch=c.env.fetch;c.env.fetch=(url,opt)=>{
+      const idx=c.requests.length,r=fetch(url,opt);if(idx!==stage)return r;
+      signal=opt.signal;return new Promise(done=>release=()=>done(r));
+    };
+    c.watch('launch',88);await flush();assert.ok(release);
+    assert.equal(await c.status(),'pending');
+    const n=c.out.length;c.watch('launch',88);await flush();
+    assert.equal(c.out.length,n);assert.equal(c.requests.length,stage+1);assert.ok(!signal.aborted);
+    assert.equal(await c.config({...forms().check}),'pending');
+    if(fault==='disconnect')await c.config({op:'disconnect'});
+    if(fault==='forget')assert.equal(await c.config(await prepare(c)),'forgotten');
+    if(fault==='replace')store.map.set(key,record());if(fault==='expired')now+=600000;if(fault==='rollback')now--;
+    release();await flush();assert.equal(c.requests.length,stage+1);assert.equal(c.timers.size,0);
+    if(fault==='disconnect'||fault==='forget'){assert.ok(signal.aborted);assert.ok(!c.out.find(x=>x.Seq===88));}
+    else assert.equal(c.out.at(-1).State,fault==='replace'?'replaced':'expired');
+    assert.ok(!c.out.some(x=>x.Action||x.Rows));assert.equal(c.posts.length,0);
+  }
+});
+test('launch: only dedicated watch approval for this page permits a fresh scoped action, never an old grant',async()=>{
+  const store=saved(),c=await launchTrial(store);let now=500;c.env.now=()=>now;
+  let view=await c.send('launch'),ticket=view.Hint.slice(1);
+  assert.equal(await c.config({op:'shop',token:ticket}),'blocked');
+  assert.equal((await c.send('approveCart',ticket)).State,'stale');
+  for(const [op,t,r] of [['shop',proof()],['shop'],['shop',ticket,'wrong'],['check',ticket]])assert.equal((await c.send(op,t,r)).State,'stale');
+  view=await c.send('sync');assert.notEqual(view.Hint.slice(1),ticket);
+  assert.equal((await c.send('shop',ticket)).State,'stale');assert.equal(c.requests.length,17);
+  ticket=view.Hint.slice(1);now+=60000;
+  const item=await c.send('shop',ticket);assert.equal(item.Hint,'EDIT');assert.equal(item.Token,540);
+  assert.ok(item.Action&&item.Action!==ticket&&!item.Buzz&&!item.Undo);assert.equal(c.requests.length,26);
+  assert.equal(c.posts.length,0);assert.equal((await c.send('shop',ticket)).State,'stale');
+  const added=await c.send('check',item.Action);assert.equal(added.Buzz,1);assert.equal(c.posts.length,1);
+  const again=await c.send('launch');assert.match(again.Hint,/^V/);assert.ok(!again.Action&&!again.Undo);
+  assert.equal((await c.send('check',added.Action)).State,'stale');assert.equal((await c.send('shop',ticket)).State,'stale');
+  assert.equal(c.posts.length,1);assert.deepEqual(store.writes,[]);
+});
+test('launch: bind approval to current trip and saved record across all async boundaries',async()=>{
+  for(const fault of ['scope','solo','replace','during','expiry','denied','forget','late','refresh']){
+    const store=saved(),c=await launchTrial(store);let now=10;c.env.now=()=>now;
+    const view=await c.send('launch'),ticket=view.Hint.slice(1);
+    if(fault==='scope')c.sim.session.id=71;
+    if(fault==='solo')c.sim.session.memberIds.push('second');
+    if(fault==='replace')store.map.set(key,record());
+    if(fault==='expiry')now+=600000;
+    if(fault==='late')now+=120000;
+    if(fault==='denied')c.sim.account='changed';
+    if(fault==='refresh'){c.sim.status=500;assert.equal((await c.send('sync')).State,'offline');}
+    if(fault==='during'||fault==='forget'){
+      let release;c.sim.intercept=()=>new Promise(r=>release=r);c.watch('shop',778,ticket);await flush();assert.ok(release);
+      if(fault==='during')store.map.set(key,record());else assert.equal(await c.config(await prepare(c)),'forgotten');
+      release();await flush();assert.equal(c.out.at(-1).State,fault==='during'?'replaced':'setup');
+    }else{
+      const x=await c.send('shop',ticket);
+      assert.equal(x.State,({scope:'replaced',solo:'solo',replace:'replaced',expiry:'expired',late:'stale',denied:'auth',refresh:'stale'})[fault],fault);
+    }
+    assert.ok(!c.out.some(x=>x.Action));assert.equal(c.posts.length,0);
+    assert.notEqual((await c.send('shop',ticket)).Hint,'EDIT');
+  }
+});
+test('launch: warm opt-in retires the old trip, never reuses saved edits on record replacement',async()=>{
+  const store=prefs(),{b,save}=await initiate(store),old=await cartTrial(b);
+  const before=await old.send('sync');assert.equal(await b.config(save),'saved');
+  const c=await launchTrial(store,b);const view=await c.send('launch');assert.equal(view.Title,'New trip');
+  assert.match(view.Hint,/^V/);assert.ok(!view.Action);const item=await c.send('shop',view.Hint.slice(1));
+  assert.ok(item.Action&&item.Action!==before.Action);assert.equal((await c.send('check',before.Action)).State,'stale');
+  c.sim.intercept=()=>{store.map.set(key,record());};assert.equal((await c.send('check',item.Action)).State,'replaced');assert.equal(c.posts.length,0);
 });
 test('remember: failed or ambiguous save readback is not a receipt or a reason to retry',async()=>{
   for(const fault of ['silent','after','throw']){
