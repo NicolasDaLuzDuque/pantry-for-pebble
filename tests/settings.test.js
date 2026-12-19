@@ -48,10 +48,13 @@ test('phone explains automatic viewing and separate watch approval before saving
   const notice=html.split('id="saving"')[1].split('id="save"')[0];
   assert.match(notice,/open.*watch.*view.*automatically/i);
   assert.match(notice,/Back.*Enable cart.*approve/i);
+  assert.match(notice,/Remember shopping access.*future solo trips/i);
+  assert.match(html,/Disconnect.*keeps.*shopping preference/i);
+  assert.match(html,/Forget.*removes.*shopping preference/i);
 });
 test('saved sign-in pilot is the same app, not an installer or a diagnostic',()=>{
   const pkg = JSON.parse(require('node:fs').readFileSync('package.json','utf8'));
-  assert.equal(pkg.version,'0.8.1');
+  assert.equal(pkg.version,'0.8.2');
   assert.equal(pkg.pebble.uuid,'a4ad7e26-caac-44ff-82b5-6115509b0424');
   assert.equal(pkg.pebble.displayName,'Pantry for Pebble');
   assert.deepEqual(pkg.pebble.usesPermissions,['Internet']);

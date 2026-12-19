@@ -7,7 +7,7 @@ static bool painted, held_in_queue;
 // Positive = discarded write count; a lost refresh has no pending names.
 enum { LOST_REFRESH = -1 };
 static int lost_count;
-static uint32_t sync_sent, view_sent;
+static uint32_t sync_sent, view_sent, launch_sent;
 static char sync_focus[58];
 static void send_request(void *ctx);
 static AppTimer *timer, *expiry, *feedback_timer, *hold_timer, *guard_timer;
@@ -78,9 +78,21 @@ static bool paging(void) {
   return list_page() && ui.request && (!strcmp(ui.request,"next") || !strcmp(ui.request,"prev"));
 }
 static bool viewing(void) { return snapshot() && !ui.edit; }
+static bool checking_access(void) {
+  return ui.request && (!strcmp(ui.request,"shop") || !strcmp(ui.request,"rememberShop"));
+}
+static bool reading_aisle(void) {
+  return viewing() && list_page() && card.title[0] && ui.request &&
+         (!strcmp(ui.request,"sync") || checking_access());
+}
 static void view_help(GContext *ctx) {
   const char *font=FONT_KEY_GOTHIC_18_BOLD;
   band(ctx,188,40,GColorDarkGray);
+  if (reading_aisle()) {
+    line(ctx,186,22,checking_access() ? "Checking access..." : "Refreshing...",font,GColorYellow);
+    line(ctx,205,22,"No cart changes",font,GColorWhite);
+    return;
+  }
   if (ui.permission[0]) {
     line(ctx,186,22,"Back: enable cart",font,GColorYellow);
     line(ctx,205,22,"Select: refresh",font,GColorWhite);
@@ -165,6 +177,7 @@ static const char *status(void) {
   if (is("unknown")) return "Verify cart";
   if (is("noLogin")) return "No saved login";
   if (is("setup")) return "Disconnected";
+  if (is("saveUnknown")) return "Save uncertain";
   if (is("badSave")) return "Saved login invalid";
   if (is("noStorage")) return "Storage unavailable";
   if (is("unsupported")) return "Check Pantry version";
@@ -196,10 +209,21 @@ static void draw(Layer *self, GContext *ctx) {
   }
 
   if (ui.asking) {
-    line(ctx,4,34,"Enable cart?",medium,GColorYellow);
-    line(ctx,43,33,cart() ? "Current trip" : card.store,medium,GColorWhite);
-    line(ctx,87,56,"Add, return and undo",medium,GColorWhite);
-    line(ctx,154,34,"Select: approve",medium,GColorCyan);
+    if (ui.remember) {
+      line(ctx,0,58,"Remember shopping access?",medium,GColorYellow);
+      line(ctx,60,23,"This saved account",small,GColorWhite);
+      line(ctx,83,23,"Future solo trips",small,GColorWhite);
+      line(ctx,106,23,"Add, return and undo",small,GColorWhite);
+      line(ctx,129,23,"Shop on launch",small,GColorYellow);
+      line(ctx,157,33,"Select: remember",medium,GColorCyan);
+    } else {
+      line(ctx,0,32,"Enable cart?",medium,GColorYellow);
+      line(ctx,34,32,cart() ? "Current trip" : card.store,medium,GColorWhite);
+      line(ctx,69,24,"Add, return and undo",small,GColorWhite);
+      line(ctx,94,24,"This trip only",small,GColorYellow);
+      line(ctx,121,33,"Select: approve",medium,GColorCyan);
+      line(ctx,163,24,"Down: remember...",small,GColorCyan);
+    }
     line(ctx,198,24,"Back: cancel",small,GColorWhite);
     return;
   }
@@ -240,7 +264,7 @@ static void draw(Layer *self, GContext *ctx) {
     line(ctx,196,24,lost_count && timer ? "Checking cart..." : "Select: refresh",small,GColorCyan);
     return;
   }
-  if (waiting || paging()) { draw_aisle(ctx); return; }
+  if (waiting || paging() || reading_aisle()) { draw_aisle(ctx); return; }
   const char *pending = pending_name(card.title);
   if (pending) {
     line(ctx, 3, 24, "Cart", small, GColorYellow);
@@ -257,6 +281,7 @@ static void draw(Layer *self, GContext *ctx) {
     const char *help = setup ? "Open Pantry settings in the Pebble app" :
       is("setup") ? "Select: open trip" :
       is("noStorage") ? "Check Pebble app, then retry" :
+      is("saveUnknown") ? "Reopen to check access" :
       is("badSave") ? "Forget in settings; sign in again" :
       is("unknown") ? "Check phone. Do not retry." :
       is("conflict") ? "Check phone; reconnect" :
@@ -394,9 +419,10 @@ static void send_request(void *ctx) {
   }
   sync_focus[0]=0;
   sync_sent=sync ? ui.seq : 0;
+  launch_sent=launch ? ui.seq : 0;
   view_sent=launch || ui.read_request ? ui.seq : 0;
   // Allow the phone's single extra 18s GET-only pass, not another write.
-  timer = app_timer_register(writing() ? 67000 : (sync || !strcmp(ui.request,"shop")) ? 39000 : 4000, timeout, NULL);
+  timer = app_timer_register(writing() ? 67000 : (sync || checking_access()) ? 39000 : 4000, timeout, NULL);
   if (!timer) lost("lost",true);
 }
 static void clear_feedback(void *ctx) {
@@ -453,7 +479,7 @@ static void receive(DictionaryIterator *it, void *ctx) {
     if (ready && resting()) return;
     // A ready event can beat the 850 ms startup delay, or arrive while
     // the phone is already reading. Never orphan the matching reply.
-    if (ready && ui.request && (ui.seq==sync_sent || !strcmp(ui.request,"shop"))) return;
+    if (ready && ui.request && (ui.seq==sync_sent || checking_access())) return;
     if (ready && (writing() || (ui.edit && (waiting || undo_pick.phase!=CLOSED)))) {
       lost("lost",true);
       return;
@@ -491,17 +517,28 @@ static void receive(DictionaryIterator *it, void *ctx) {
   }
   const char *hint=field(it,MESSAGE_KEY_Hint);
   bool view=hint[0]=='V' && strlen(hint)==33 && strspn(hint+1,"0123456789abcdef")==32;
-  if (ui.request && seq==ui.seq && dict_find(it,MESSAGE_KEY_Hint) && strcmp(hint,"EDIT") &&
+  bool remembered=!strcmp(hint,"SHOP");
+  bool edit=remembered || !strcmp(hint,"EDIT");
+  if (ui.request && seq==ui.seq && dict_find(it,MESSAGE_KEY_Hint) && !edit &&
       (!view || writing() || dict_find(it,MESSAGE_KEY_Action) || dict_find(it,MESSAGE_KEY_Undo) ||
        dict_find(it,MESSAGE_KEY_Buzz) || dict_find(it,MESSAGE_KEY_Ref))) { stop("invalid"); return; }
   uint32_t ttl = number(it,MESSAGE_KEY_Token);
-  bool edit = !strcmp(field(it,MESSAGE_KEY_Hint),"EDIT");
   if (ui.request && seq==ui.seq) {
-    // Neither a launch nor a read-page request can deliver an edit grant.
-    // Approval issues a fresh action only, never a receipt or reused ticket.
-    bool shop=!strcmp(ui.request,"shop");
+    // SHOP is a distinct, receipt-free response to an actual launch or
+    // explicit opt-in. A refresh or one-trip approval cannot return it.
+    bool shop=checking_access(), saving=!strcmp(ui.request,"rememberShop");
     if (open_trip && !strcmp(ui.request,"sync")) return;
-    if ((view_sent==seq && (edit || dict_find(it,MESSAGE_KEY_Action))) ||
+    if (remembered) {
+      bool item=!strcmp(state,"item"), done=!strcmp(state,"done");
+      if ((!saving && launch_sent!=seq) || !ttl || ttl>600 || !*field(it,MESSAGE_KEY_Store) ||
+          !*field(it,MESSAGE_KEY_Progress) || !exact_fields(it,item ? 11 : 7) ||
+          (item ? !dict_find(it,MESSAGE_KEY_Action) || !dict_find(it,MESSAGE_KEY_Qty) :
+           ((!done && strcmp(state,"clear")) || dict_find(it,MESSAGE_KEY_Action) ||
+            strcmp(field(it,MESSAGE_KEY_Title),done ? "All collected" : "Store clear")))) {
+        stop("invalid"); return;
+      }
+    }
+    if ((!remembered && (view_sent==seq || saving) && (edit || dict_find(it,MESSAGE_KEY_Action))) ||
         (shop && !strcmp(ui.token,field(it,MESSAGE_KEY_Action))) ||
         ((view_sent==seq || shop) && (dict_find(it,MESSAGE_KEY_Undo) || dict_find(it,MESSAGE_KEY_Ref) ||
           dict_find(it,MESSAGE_KEY_Buzz) || dict_find(it,MESSAGE_KEY_Notice)))) { stop("invalid"); return; }
@@ -687,7 +724,7 @@ static void connection(bool online) {
   if (resting()) return;
   if (!online) { lost("lost",false); return; }
   if (lost_count) { schedule_read(); return; }
-  if (ui.request && (!strcmp(ui.request,"sync") || !strcmp(ui.request,"shop"))) return;
+  if (ui.request && (!strcmp(ui.request,"sync") || checking_access())) return;
   if (stopping() || writing() || waiting || stopped || undo_pick.phase!=CLOSED) return;
   clear();
   sync_now();
@@ -704,7 +741,11 @@ static void dispatch(void) {
   if (!lost_count) { stopped=0; undo_pick.uncertain=false; }
   if (strcmp(ui.request,"sync")) sync_focus[0]=0;
   if (!strcmp(ui.request,"check") || !strcmp(ui.request,"return")) enqueue_focus();
-  if (waiting || writing()) {
+  if (reading_aisle()) {
+    // Display only. The existing expiry still clears the list; ui.request
+    // prevents input from being carried over to a newly authorized page.
+    layer_mark_dirty(layer);
+  } else if (waiting || writing()) {
     reset_timers(); // Keep the selected title until the matching reply or reset.
     layer_mark_dirty(layer);
   } else clear();
@@ -826,7 +867,8 @@ static void up(ClickRecognizerRef ref, void *ctx) {
     layer_mark_dirty(layer);
   }
   // The SDK timer starts on release, not on a wall-clock second boundary.
-  if (select && ui.debounce) guard_select();
+  if (acted && !select && ui.asking && ui.remember) ui.debounce=true;
+  if ((select || (acted && ui.asking)) && ui.debounce) guard_select();
   if (acted) dispatch();
 }
 static void back(ClickRecognizerRef ref, void *ctx) {

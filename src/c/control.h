@@ -10,7 +10,7 @@ static struct {
   const char *request;
   uint32_t seq;
   char state[16];
-  bool menu, asking, read_request, edit, exit;
+  bool menu, asking, remember, read_request, edit, exit;
   char permission[33];
   int line;
   bool collected;
@@ -19,7 +19,7 @@ static struct {
 static char confirmation[58];
 static void dismiss(void) { confirmation[0] = 0; }
 static void invalidate(void) {
-  ui.asking=false;
+  ui.asking=ui.remember=false;
   ui.permission[0]=0;
   ui.undo[0] = ui.token[0] = ui.label[0] = 0;
   ui.armed = ui.collected = false;
@@ -110,13 +110,15 @@ static void move_menu(bool down) { ui.line=(ui.line+(down?1:menu_rows()-1))%menu
 static void press(const char *k) {
   if (ui.request) return;
   if (ui.asking) {
-    if (!strcmp(k,"back")) ui.asking=false;
+    if (!strcmp(k,"back")) ui.asking=ui.remember=false;
+    else if (!strcmp(k,"down")) ui.remember=true;
     else if (!strcmp(k,"select") && ui.permission[0]) {
       ui.asking=false;
       ui.debounce=true;
       strcpy(ui.token,ui.permission);
       ui.permission[0]=0;
-      begin("shop");
+      begin(ui.remember ? "rememberShop" : "shop");
+      ui.remember=false;
     }
     return;
   }

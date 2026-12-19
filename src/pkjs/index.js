@@ -18,7 +18,7 @@ Pebble.addEventListener('appmessage',function(event){
   if (!msg || typeof msg.Seq !== 'number' || msg.Seq < 1 || msg.Seq > 2147483647 || msg.Seq%1 !== 0) return;
   // Saved access is a native operation, never a configmessage. Reject
   // additional payload fields rather than silently dropping their meaning.
-  if ((msg.Op === 'launch' || msg.Op === 'shop') && Object.keys(msg).some(function(k){
+  if ((msg.Op === 'launch' || msg.Op === 'shop' || msg.Op === 'rememberShop') && Object.keys(msg).some(function(k){
     return k !== 'Seq' && k !== 'Op' && k !== 'Token' && k !== 'Ref';
   })) return;
   app.watch(msg.Op,function(page){
