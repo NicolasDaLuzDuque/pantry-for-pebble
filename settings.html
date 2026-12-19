@@ -81,7 +81,6 @@ fieldset { min-width:0; border:0; padding:0; margin:0; }
 <h1 id="title" tabindex="-1">Connect Nextcloud</h1>
 <p id="status" role="status" tabindex="-1">Waiting for Pebble…</p>
 <section id="server">
-<p class="safety"><strong>LIVE PILOT:</strong> Saved sign-in is not verified on Android. This is not production-ready. Use a limited account.</p>
 <p>Keep Pantry open on your watch.</p>
 <label for="base">Nextcloud address</label>
 <input id="base" inputmode="url" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="384" placeholder="https://cloud.example.org">
@@ -111,7 +110,7 @@ fieldset { min-width:0; border:0; padding:0; margin:0; }
 <input id="pass" type="password" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="256">
 <p class="scope">By signing in, you let Pantry read your account ID and trip and let your watch add items, return selected cart items and undo your last addition.</p>
 <button id="connect">Sign in</button>
-<p class="safety" id="privacy" hidden><strong>LIVE PILOT:</strong> Saved sign-in is not verified on Android. Optional: remember sign-in only for a limited account with a dedicated, revocable app password. Pebble’s app-private preferences are readable, not a vault. A backup or transfer can restore the password. An update with the same UUID can read it. Install only trusted updates.</p>
+<p class="safety" id="privacy" hidden>Remember sign-in is optional. Use it only with a limited account and a dedicated, revocable app password. Pebble’s app-private preferences are readable, not a vault. A backup or transfer can restore the password. An update with the same UUID can read it. Install only trusted updates.</p>
 <button class="secondary" id="optIn" hidden disabled>Sign in, then ask to remember</button>
 </fieldset>
 </section>

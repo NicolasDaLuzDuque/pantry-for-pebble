@@ -39,10 +39,16 @@ test('settings contrast: opaque canvas, form, notice and disabled text in both s
   assert.match(css,/button:disabled[^{}]*\{[^}]*background:\s*var\(--disabled\)/);
   assert.doesNotMatch(css,/opacity:\s*0?\./);
 });
-test('LIVE PILOT labels the stock Android limits before address entry, not production',()=>{
-  const above=html.split('<body>')[1].split('id="base"')[0];
-  assert.ok(above.includes('LIVE PILOT'));assert.ok(above.includes('not verified on Android'));
-  assert.ok(above.includes('not production'));assert.ok(above.includes('limited account'));
+test('settings omit obsolete pilot warnings at every step',()=>{
+  const markup=html.split('<body>')[1].split('<script>')[0];
+  assert.doesNotMatch(markup,/\bpilot\b|not verified on Android|not production[- ]ready/i);
+});
+test('the optional Remember choice keeps its account and storage caveats',()=>{
+  const privacy=html.match(/<p\b[^>]*\bid="privacy"[^>]*>(.*?)<\/p>/s)?.[1].replace(/<[^>]+>/g,'');
+  assert.ok(privacy,'show guidance beside the opt-in button');
+  for(const caveat of [/Remember sign-in is optional/i,/limited account/i,/dedicated, revocable app password/i,
+    /readable, not a vault/i,/backup or transfer.*restore/i,/same UUID.*read/i,/install only trusted updates/i])
+    assert.match(privacy,caveat);
 });
 test('storage is optional, shopping is disclosed before saving and no separate modes are offered',()=>{
   const notice=html.split('id="saving"')[1].split('id="save"')[0];
@@ -52,9 +58,8 @@ test('storage is optional, shopping is disclosed before saving and no separate m
   assert.match(html,/Disconnect.*keeps.*saved sign-in/i);
   assert.match(html,/Forget.*removes.*saved sign-in/i);
 });
-test('saved sign-in pilot is the same app, not an installer or a diagnostic',()=>{
+test('saved sign-in is part of the same app, not an installer or a diagnostic',()=>{
   const pkg = JSON.parse(require('node:fs').readFileSync('package.json','utf8'));
-  assert.equal(pkg.version,'0.8.3');
   assert.equal(pkg.pebble.uuid,'a4ad7e26-caac-44ff-82b5-6115509b0424');
   assert.equal(pkg.pebble.displayName,'Pantry for Pebble');
   assert.deepEqual(pkg.pebble.usesPermissions,['Internet']);
@@ -63,6 +68,9 @@ test('saved sign-in pilot is the same app, not an installer or a diagnostic',()=
   for(const id of ['optIn','forget','savedOptions','forgetting','returning','saving','privacy'])
     assert.match(markup,new RegExp('<[^>]*id="'+id+'"[^>]*hidden|<[^>]*hidden[^>]*id="'+id+'"'));
   for(const label of ['Remember sign-in','Use saved sign-in','Forget and disconnect'])assert.ok(markup.includes(label));
+});
+test('release metadata declares version 0.8.4',()=>{
+  assert.equal(require('../package.json').version,'0.8.4');
 });
 test('one shopping setup, cart scope before approval and at deliberate sign-in',()=>{
   const markup=html.split('<body>')[1].split('<script>')[0];
@@ -87,7 +95,7 @@ test('one shopping setup, cart scope before approval and at deliberate sign-in',
   assert.match(note,/not.*same time/i);assert.match(note,/don.t share.*switch stores/i);
   assert.match(markup,/role="status"/);
   const digest=require('node:crypto').createHash('sha256').update(html.split('<script>')[1].split('</script>')[0]).digest('base64');
-  assert.equal(digest,'GnpVmjw837LxZWCszD8uYl4/IBwJR1wyegF30CpcqtA=','0.8.3 settings script pinned');
+  assert.equal(digest,'GnpVmjw837LxZWCszD8uYl4/IBwJR1wyegF30CpcqtA=','settings script unchanged from 0.8.3');
   assert.match(html,/\[hidden\]\s*\{\s*display:\s*none\s*!important/);
   assert.deepEqual([...markup.matchAll(/\bid="(\w+)"/g)].map(m=>m[1]).sort(),
     'disconnect step title status server base savedOptions shop verify destination bound approval code cartScope proceed credentials access login pass connect privacy optIn returning restoreScope restore finish temporary saving save skip forgetting confirmForget keep retained forget check'.split(' ').sort());

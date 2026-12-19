@@ -1,7 +1,10 @@
 """Verify the archive matches what we tested, without extracting it."""
 
-from pathlib import Path
+from base64 import b64encode
+from hashlib import sha256
 import json
+from pathlib import Path
+import re
 from zipfile import ZipFile
 
 pbw = Path('build') / (Path.cwd().name + '.pbw')
@@ -16,7 +19,7 @@ with ZipFile(pbw) as archive:
     assert info['watchapp']['watchface'] is False
     assert info['displayName'] == 'Pantry for Pebble'
     assert b'rememberShop' in archive.read('pebble-js-app.js')
-    assert info['versionLabel'] == '0.8.3'
+    assert info['versionLabel'] == '0.8.4', f"Expected 0.8.4 PBW, got {info['versionLabel']}"
     binary = archive.read('emery/pebble-app.bin')
     assert all(t in binary for t in (b'Refreshing...', b'Checking access...'))
     assert all(text in binary for text in [b'approve',b'cancel',b'Compare code',b'Back: cancel',b'approveCart',b'Add, return and undo',b'Select: approve',b'Adding...',b'Undoing...',b'Verify cart'])
@@ -39,7 +42,22 @@ with ZipFile(pbw) as archive:
     assert b'localStorage' not in page + binary
     script = archive.read('pebble-js-app.js')
     assert script.count(b'var SAVED_SIGN_IN = true;') == 1 and b'SAVED_SIGN_IN = false' not in script
-    assert b'LIVE PILOT' in page and b'not verified on Android' in page
+    assert not re.search(rb'\bpilot\b|not verified on Android|not production[- ]ready', page, re.I), 'Obsolete pilot warning in bundled settings'
+    privacy = re.search(rb'<p\b[^>]*\bid="privacy"[^>]*>(.*?)</p>', page, re.S)
+    disclosure = re.sub(rb'<[^>]+>', b'', privacy[1]) if privacy else b''
+    assert all(text in disclosure for text in (
+        b'Remember sign-in is optional', b'limited account', b'dedicated, revocable app password',
+        b'readable, not a vault', b'backup or transfer', b'same UUID', b'Install only trusted updates',
+    )), 'Missing Remember sign-in guidance in bundled settings'
+    inline_hashes = {}
+    for tag in (b'script', b'style'):
+        blocks = re.findall(rb'<' + tag + rb'>(.*?)</' + tag + rb'>', page, re.S)
+        assert len(blocks) == 1
+        inline_hashes[tag] = b64encode(sha256(blocks[0]).digest())
+    policies = re.findall(rb'<meta http-equiv="Content-Security-Policy" content="([^"]+)">', page)
+    assert policies == [b"default-src 'none'; script-src 'sha256-%s'; style-src 'sha256-%s'; "
+                        b"base-uri 'none'; form-action 'none'; frame-src 'none'; connect-src 'none'" %
+                        (inline_hashes[b'script'], inline_hashes[b'style'])], 'Bundled settings CSP changed or does not match inline assets'
     assert b"redirect: 'error'" in script and b"request.redirect !== 'error'" in script
     assert b'XMLHttpRequest' not in script + page and b'compileDisabled' not in script
     # Webpack rewrites require() and prefixes each line with a tab.

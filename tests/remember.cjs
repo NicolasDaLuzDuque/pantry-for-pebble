@@ -26,7 +26,7 @@ async function grant(b,mode='fresh'){
   if(!saved)Object.assign(msg,consent());if(cart)Object.assign(msg,{editConsent:true,returns:true});
   return {msg,ask};
 }
-test('remember: LIVE PILOT unmodified build exposes opt-in but ordinary sign-in never saves',async()=>{
+test('remember: unmodified build exposes opt-in but ordinary sign-in never saves',async()=>{
   const b=boot(bundle),store=prefs();b.env.localStorage=store;b.events.ready();
   assert.equal(await b.config({op:'status'}),'none:empty');assert.deepEqual(store.writes,[]);
   const {get,tap,calls}=await freshForm(b);assert.equal(get('optIn').disabled,false);
@@ -470,7 +470,7 @@ if(process.env.PANTRY_082_PBW)test('upgrade 082: saved views require consent, ap
   const previous=process.env.PANTRY_082_PBW,current='build/'+path.basename(process.cwd())+'.pbw';
   const part=(file,name)=>execFileSync('unzip',['-p',file,name],{encoding:'utf8'});
   const a=JSON.parse(part(previous,'appinfo.json')),b=JSON.parse(part(current,'appinfo.json'));
-  assert.equal(a.versionLabel,'0.8.2');assert.equal(b.versionLabel,'0.8.3');
+  assert.equal(a.versionLabel,'0.8.2');assert.equal(b.versionLabel,require('../package.json').version);
   for(const name of ['messageKeys','uuid','usesPermissions','displayName'])assert.deepEqual(a[name],b[name]);
   function replace(file,store){
     const vm=boot(true,true,part(file,'pebble-js-app.js'),env=>{env.__localStorageShimmed=true;env.localStorage=store;});
@@ -511,7 +511,7 @@ if(process.env.PANTRY_UPGRADE==='1')test('remember: archived upgrade and stock s
     'f130b1d42b437dfffdbbd00d1785480e69f5055d3e99c9de0d987f6ce30f2534');
   const a=JSON.parse(zip(prior,'appinfo.json')),b=JSON.parse(zip(candidate,'appinfo.json'));
   for(const field of ['uuid','displayName','usesPermissions','targetPlatforms','messageKeys','configPage'])assert.deepEqual(a[field],b[field]);
-  assert.equal(b.versionLabel,'0.8.3');assert.equal(a.versionLabel,'0.7.2');
+  assert.equal(b.versionLabel,require('../package.json').version);assert.equal(a.versionLabel,'0.7.2');
   assert.equal(zip(candidate,'settings.html'),fs.readFileSync('settings.html','utf8'));
   const commit='aa974e3c254be34e2346d9dd92037bf133f5bde2';
   const file='libpebble3/src/androidMain/kotlin/io/rebble/libpebblecommon/js/WebViewJSLocalStorageInterface.kt';

@@ -332,7 +332,7 @@ test('cart access requires fresh watch approval and deliberate one-shot phone si
 // alternate PBW, credential fixture or debug message in the application.
 function compileDisabled(source) {
   const pin='var SAVED_SIGN_IN = true;';
-  assert.equal(source.split(pin).length,2,'one enabled pilot gate');
+  assert.equal(source.split(pin).length,2,'one enabled saved sign-in gate');
   return source.replace(pin,'var SAVED_SIGN_IN = false;');
 }
 function boot(bundle=false,enableSaved=true,archiveJS,setup) {
@@ -1289,7 +1289,7 @@ test('transport bounds private EDIT reads to two, excludes POST and cancels all 
     await flush();assert.equal(out.length,n);
   }
 });
-for(const enabled of [true,false])test('status is exact and observational even across staged gates and suspended expiry: '+(enabled?'pilot':'disabled'),async()=>{
+for(const enabled of [true,false])test('status is exact and observational even across staged gates and suspended expiry: '+(enabled?'saved sign-in enabled':'saved sign-in disabled'),async()=>{
   const b=boot(!!process.env.BUNDLE,enabled);let clock=10;b.env.now=()=>clock;b.events.ready();
   async function observe(expect){
     const timers=[...b.timers],calls=b.env.calls.length,notices=b.out.length;
