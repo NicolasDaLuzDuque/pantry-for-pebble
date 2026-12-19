@@ -3,6 +3,8 @@
 #include <stdint.h>
 #include <string.h>
 enum { READ_ONLY, EDIT_CART=2 };
+/* Match ACCESS_MAX_MS in PKJS; setup still expires separately. */
+enum { ACCESS_MAX_SECONDS = 4 * 60 * 60 };
 enum { GUARD_MS = 550, HOLD_MS = 650, FEEDBACK_MS = 2500 };
 static struct {
   const char *held;
@@ -71,7 +73,7 @@ static bool accept_page(uint32_t n,const char *state,int mode,uint32_t ttl) {
   ui.request = NULL;
   ui.edit = edit;
   strcpy(ui.state,state);
-  if (snapshot() && (!ttl || ttl > 600)) strcpy(ui.state,"expired");
+  if (snapshot() && (!ttl || ttl > ACCESS_MAX_SECONDS)) strcpy(ui.state,"expired");
   return true;
 }
 static bool cart(void) { return is("cart") || is("empty"); }

@@ -2,6 +2,7 @@ const {test} = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
+const MAX_ACCESS_SECONDS=4*60*60, MAX_ACCESS_MS=MAX_ACCESS_SECONDS*1000;
 const base='https://cloud.example.test/nextcloud';
 const api='/ocs/v2.php/apps/pantry/api', current=api+'/shopping/sessions/current';
 const house=api+'/houses/3', trip=house+'/shopping/sessions/71';
@@ -285,9 +286,9 @@ test('expiry reset stops reads', async () => {
     if(mode==='phone')assert.equal(await cfg({op:'disconnect'}),'disconnected');
     if(mode==='timer') {
       const [expire,ms]=[...timers].find(([,delay])=>delay>30000);
-      assert.ok(ms<=600000);expire();assert.equal(notices.at(-1).State,'expired');
+      assert.ok(ms<=MAX_ACCESS_MS);expire();assert.equal(notices.at(-1).State,'expired');
     }
-    if(mode==='suspended')advance(600001);else assert.ok(signal.aborted);
+    if(mode==='suspended')advance(MAX_ACCESS_MS+1);else assert.ok(signal.aborted);
     release(); await new Promise(setImmediate);assert.equal(env.calls.length,3,mode);
     assert.ok(out.every(page=>page.State==='expired'));
     assert.equal((await send('sync')).State,'setup');assert.equal(timers.size,0);
@@ -469,7 +470,7 @@ test('phone read session announces bounded lifetime', async () => {
     [trip+'/items']:[{id:2,listId:4,name:'Item',quantity:'2 kg',categoryId:null,updatedAt:1,storeIds:[]}],
     [trip+'/review']:{stores:[],uncheckedCount:1}};
   env.fetch=async(url,opt)=>({url,status:200,redirected:false,text:async()=>envelope(data[url.slice(base.length,-'?format=json'.length)])});
-  advance(590000);
+  advance(MAX_ACCESS_MS-10000);
   const item=await send('sync');assert.equal(item.State,'item');assert.equal(item.Token,10);
   assert.doesNotMatch(JSON.stringify(item),/bound|not-for-display/);
   advance(10000);assert.deepEqual(await send('next'),{State:'expired'});
@@ -745,8 +746,8 @@ for(const kind of ['cold','expiry','suspended expiry','denied','warm','watch dis
   now+=60000;
   if(kind==='cold')b=runtime();
   if(kind.includes('expiry')){
-    now+=540000;
-    if(kind==='expiry')[...b.timers].find(([,delay])=>delay===600000)[0]();
+    now+=(MAX_ACCESS_MS-60000);
+    if(kind==='expiry')[...b.timers].find(([,delay])=>delay===MAX_ACCESS_MS)[0]();
     else assert.equal(b.watch('sync',19).State,'expired');
   }
   if(kind==='watch disconnect')assert.equal(b.watch('disconnect',21).State,'setup');
@@ -758,7 +759,7 @@ for(const kind of ['cold','expiry','suspended expiry','denied','warm','watch dis
   if(kind==='warm'){
     assert.match(get('title').textContent,/temporary/i);assert.match(get('status').textContent,/refresh/i);
     assert.ok(get('server').hidden && get('verify').disabled);
-    b.watch('sync',1);await flush();assert.equal(b.out.at(-1).State,'item');assert.equal(b.out.at(-1).Token,540);
+    b.watch('sync',1);await flush();assert.equal(b.out.at(-1).State,'item');assert.equal(b.out.at(-1).Token,MAX_ACCESS_SECONDS-60);
   }else{
     assert.ok(get('finish').hidden && !get('server').hidden && !get('verify').disabled,'stale finish must offer fresh sign-in');
     assert.match(get('status').textContent,/no .*session/i);
@@ -965,7 +966,7 @@ test('internal read approval reaches authenticated reads but no cart authority',
   // The unmodified watch's linked notification handler requests sync (tested in watch.c).
   watch('sync',2);await flush();const item=out.at(-1);
   assert.equal(item.State,'item');assert.equal(item.Title,'Pears');assert.equal(item.Progress,'1/4 here');
-  assert.ok(!item.Hint && !item.Undo && !item.Buzz && item.Token>0 && item.Token<=600);
+  assert.ok(!item.Hint && !item.Undo && !item.Buzz && item.Token>0 && item.Token<=MAX_ACCESS_SECONDS);
   assert.equal(watch('next',3).Group,'Bakery');assert.equal(watch('review',4).Title,'Carrots');
   assert.equal(watch('list',5).Qty,'500 g');
   for(const op of ['check','undo'])assert.equal(watch(op,6,item.Token).State,'stale');
@@ -1008,7 +1009,7 @@ test('unmodified runtime hostile redirect expiry offline and late callback',asyn
     };
     watch('sync',2);
     if(mode==='expiry'||mode==='reset') {
-      if(mode==='expiry') [...timers].find(([,delay])=>delay===600000)[0]();
+      if(mode==='expiry') [...timers].find(([,delay])=>delay===MAX_ACCESS_MS)[0]();
       else await config({op:'disconnect'});
       assert.ok(seen[0].opt.signal.aborted);release();
     }
@@ -1123,7 +1124,7 @@ test('post-read reordering outside old window re-centers without a stale receipt
 test('one bounded recovery pass on offline or timeout uses only GET and keeps original expiry',async()=>{
   for(const kind of ['offline','permanent','deadline','request','invalid','denied','changed']) {
     const c=await cartTrial(),p=await c.send('sync');const original=c.env.fetch;
-    const expiry=[...c.timers].find(x=>x[1]===600000)[0];let late,aborted,count=0;
+    const expiry=[...c.timers].find(x=>x[1]===MAX_ACCESS_MS)[0];let late,aborted,count=0;
     c.env.fetch=async(url,opt)=>{
       assert.equal(opt.method,'GET');count++;
       if(kind==='permanent'||(count===1 && kind==='offline'))throw Error('offline');
@@ -1180,7 +1181,7 @@ test('lost watch delivery recovers with a fresh read and revokes even an undeliv
     c.watch('check',501,p.Action);await flush();const posted=kind!=='pre';
     if(kind==='delivered')assert.equal(c.out.at(-1).Undo,'Pears');
     if(kind==='cancel')await c.config({op:'disconnect'});
-    if(kind==='expired')[...c.timers].find(x=>x[1]===600000)[0]();
+    if(kind==='expired')[...c.timers].find(x=>x[1]===MAX_ACCESS_MS)[0]();
     c.sim.intercept=null;c.trace.length=0;const now=await c.send('sync','recover');
     if(kind==='cancel'||kind==='expired'){assert.equal(now.State,'setup');assert.equal(c.trace.length,0);continue;}
     assert.equal(c.trace.length,8,kind);assert.ok(c.trace.every(([method])=>method==='GET'));
@@ -1414,7 +1415,7 @@ for(const enabled of [true,false])test('status is exact and observational even a
   const next={...check,op:'proceed',label:ask.Hint};assert.equal(await b.config(next),'allowedEdit');await observe('pending');
   const {edit,...ro}=next;
   assert.equal(await b.config({...ro,op:'connect',...consent(),editConsent:true,returns:true}),'linked');
-  await observe('temporary');clock+=599000;await observe('temporary');clock+=1000;await observe('none');
+  await observe('temporary');clock+=(MAX_ACCESS_MS-1000);await observe('temporary');clock+=1000;await observe('none');
   assert.equal(b.watch('sync',3).State,'expired','probe must not even reset an elapsed reader');
   await observe('none');await b.config(forms().check);clock+=120000;await observe('none');
   assert.equal(b.watch('sync',4).State,'expired');assert.equal(b.env.calls.length,2);
@@ -1500,7 +1501,7 @@ for(const side of ['items','review']) test(side+' malformed paired data outranks
     bad.release({text:async()=>envelope(data)});await flush();
     if(peer==='cancel')await c.config({op:'disconnect'});
     else if(['deadline','timeout','expired'].includes(peer)) {
-      const delay={deadline:45000,timeout:8000,expired:600000}[peer];
+      const delay={deadline:45000,timeout:8000,expired:MAX_ACCESS_MS}[peer];
       [...c.timers].find(x=>x[1]===delay)[0]();
     } else if(peer!=='offlineFirst') other.release({status:peer==='denied'?403:503});
     await flush();other.release();await flush();
@@ -1533,7 +1534,7 @@ test('edit check and undo wait for three paired read barriers on each side of on
     assert.equal(calls.length,13);assert.equal(result().length,1);card=result()[0];
     if(op==='check') {assert.equal(card.Buzz,1);assert.equal(card.Undo,'Pears');}
     else {assert.equal(card.Title,'Pears');assert.ok(!card.Buzz && !card.Undo);}
-    assert.deepEqual([...c.timers.values()],[600000]);
+    assert.deepEqual([...c.timers.values()],[MAX_ACCESS_MS]);
   }
 });
 test('edit synchronous read failure stops the batch without a stray GET or POST',async()=>{
@@ -1547,7 +1548,7 @@ test('edit synchronous read failure stops the batch without a stray GET or POST'
     const page=await c.send('check',card.Action);
     assert.equal(page.State,'item');assert.equal(n,at+8);assert.equal(page.Notice,at>6?'reconciled':'skipped');
     assert.equal(c.posts.length,at>6?1:0);assert.ok(!page.Buzz && !page.Undo && page.Action && page.Action!==card.Action);
-    assert.deepEqual([...c.timers.values()],[600000]);
+    assert.deepEqual([...c.timers.values()],[MAX_ACCESS_MS]);
     assert.equal((await c.send('check',card.Action)).State,'stale');
   }
 });
@@ -1562,7 +1563,7 @@ test('edit resets abort both pending reads and discard late bodies and queued de
     let releaseBody;
     pair[0].release({text:()=>new Promise(resolve=>releaseBody=resolve)});await flush();
     if(mode==='deadline')deadline();
-    else if(mode==='expire')timer(600000)();
+    else if(mode==='expire')timer(MAX_ACCESS_MS)();
     else if(mode==='cancel')assert.equal(c.watch('cancel',502,event).State,'setup');
     else if(mode==='watch')c.watch('disconnect',502);
     else await c.config({op:mode});
@@ -1570,7 +1571,7 @@ test('edit resets abort both pending reads and discard late bodies and queued de
     if(mode==='deadline') {
       assert.equal(calls.length,offset+3);assert.equal(calls.at(-1).method,'GET');
       const again=timer(18000);deadline();assert.equal(calls.length,offset+3);
-      again();again();assert.ok(calls.at(-1).signal.aborted);assert.deepEqual([...c.timers.values()],[600000]);
+      again();again();assert.ok(calls.at(-1).signal.aborted);assert.deepEqual([...c.timers.values()],[MAX_ACCESS_MS]);
     } else assert.equal(c.timers.size,0);
     const replies=c.out.filter(x=>x.Seq===501);
     assert.deepEqual(replies.map(x=>x.State),mode==='deadline'?[offset>6?'unknown':'timeout']:[]);
@@ -1630,7 +1631,7 @@ test('edit view requires sole canonical owner and pins first active scope',async
   const {sim,send,posts}=await cartTrial();const session=sim.session;sim.session=null;
   assert.equal((await send('sync')).State,'none');sim.session=session;
   const a=await send('sync');assert.equal(a.Hint,'EDIT');assert.equal(a.Title,'Pears');
-  assert.match(a.Action,/^[0-9a-f]{32}$/);assert.ok(a.Token>0 && a.Token<=600);
+  assert.match(a.Action,/^[0-9a-f]{32}$/);assert.ok(a.Token>0 && a.Token<=MAX_ACCESS_SECONDS);
   const n=await send('next');assert.notEqual(n.Action,a.Action);assert.equal(n.Hint,'EDIT');
   const review=await send('review');assert.match(review.Action,/^[0-9a-f]{32}$/);
   assert.notEqual(review.Action,n.Action);assert.equal(review.Undo,undefined);assert.equal(posts.length,0);
@@ -1788,7 +1789,7 @@ test('edit delayed post duplicate restart cancellation expiry and lost reply do 
     const timer=ms=>[...c.timers].find(x=>x[1]===ms)[0]();
     if(mode==='cancel')assert.equal(c.watch('cancel',504,event).State,'setup');
     if(mode==='timeout')timer(45000);
-    if(mode==='expired')timer(600000);
+    if(mode==='expired')timer(MAX_ACCESS_MS);
     if(mode==='drop')timer(8000);
     if(mode!=='reply')assert.ok(c.posts[0].opt.signal.aborted);
     finish();await flush();const replies=c.out.filter(x=>x.Seq===500);

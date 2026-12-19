@@ -69,8 +69,13 @@ test('saved sign-in is part of the same app, not an installer or a diagnostic',(
     assert.match(markup,new RegExp('<[^>]*id="'+id+'"[^>]*hidden|<[^>]*hidden[^>]*id="'+id+'"'));
   for(const label of ['Remember sign-in','Use saved sign-in','Forget and disconnect'])assert.ok(markup.includes(label));
 });
-test('release metadata declares version 0.8.5',()=>{
-  assert.equal(require('../package.json').version,'0.8.5');
+test('release metadata declares version 0.8.6',()=>{
+  assert.equal(require('../package.json').version,'0.8.6');
+});
+test('setup and save receipt disclose the four-hour maximum without implying a saved session',()=>{
+  assert.equal((html.match(/Access lasts up to 4 hours/g)||[]).length,4);
+  assert.doesNotMatch(html,/10 minutes/);
+  assert.match(html,/Sign-in saved\..*4 hours per session/);
 });
 test('one shopping setup, cart scope before approval and at deliberate sign-in',()=>{
   const markup=html.split('<body>')[1].split('<script>')[0];
@@ -90,19 +95,19 @@ test('one shopping setup, cart scope before approval and at deliberate sign-in',
   assert.doesNotMatch(html,/\b(?:preset|sample|noTrip)\b/);
   for(const id of ['approval','credentials','finish'])assert.match(markup,new RegExp('<section hidden id="'+id+'"'));
   const note=markup.split('id="access" disabled')[1].split('id="login"')[0];
-  for(const phrase of [/separate account/i,/no private data/i,/dedicated/i,/revocable app password/i,/main password/i,/item labels/i,/diagnostics/i,/10 minutes/,/solo/i])assert.match(note,phrase);
+  for(const phrase of [/separate account/i,/no private data/i,/dedicated/i,/revocable app password/i,/main password/i,/item labels/i,/diagnostics/i,/4 hours/,/solo/i])assert.match(note,phrase);
   assert.match(note,/owner/i);assert.match(note,/phone.*between.*watch/i);
   assert.match(note,/not.*same time/i);assert.match(note,/don.t share.*switch stores/i);
   assert.match(markup,/role="status"/);
   const digest=require('node:crypto').createHash('sha256').update(html.split('<script>')[1].split('</script>')[0]).digest('base64');
-  assert.equal(digest,'i/CWg75EGMTBDnwTsle3+Et4V13SdW9fL/PDLHDVi3o=','settings script matches reviewed 0.8.5');
+  assert.equal(digest,'S6yfiWVkzixmHQLTPbMlcPujdaX6Y9MAV4iQBJw2nD8=','settings script matches reviewed 0.8.6');
   assert.match(html,/\[hidden\]\s*\{\s*display:\s*none\s*!important/);
   assert.deepEqual([...markup.matchAll(/\bid="(\w+)"/g)].map(m=>m[1]).sort(),
     'disconnect step title status server base savedOptions shop verify destination bound approval code cartScope proceed credentials access login pass connect privacy optIn returning restoreScope restore finish temporary saving save skip forgetting confirmForget keep retained forget check'.split(' ').sort());
 });
 test('session check is distinct from Check address and explains temporary access',()=>{
   assert.match(html,/<button id="check" hidden disabled>Check session<\/button>/);
-  assert.match(html,/10 minutes.*restart or update.*isn’t saved/i);
+  assert.match(html,/4 hours.*restart or update.*isn’t saved/i);
   assert.ok(/#check:enabled\s*\{[^}]*background:var\(--canvas\)/.test(css),'secondary button distinct from Check address');
   assert.ok(/#check\s*\{[^}]*margin-top:/.test(css),'space between the two controls');
 });

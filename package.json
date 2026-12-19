@@ -1,6 +1,6 @@
 {
   "name": "pantry-for-pebble",
-  "version": "0.8.5",
+  "version": "0.8.6",
   "private": true,
   "author": "Pantry for Pebble contributors",
   "scripts": {
@@ -37,7 +37,15 @@
       "Notice"
     ],
     "resources": {
-      "media": []
+      "media": [
+        {
+          "type": "bitmap",
+          "name": "MENU_ICON",
+          "file": "images/menu-icon.png",
+          "spaceOptimization": "storage",
+          "menuIcon": true
+        }
+      ]
     },
     "manifestVersion": 2,
     "configPage": "settings.html",

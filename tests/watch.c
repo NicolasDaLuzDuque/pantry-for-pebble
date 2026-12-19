@@ -27,7 +27,8 @@ int main(void) {
   accept_page(ui.seq,"setup",false,0); CHECK(!ui.edit);press("back");press("up");press("select");CHECK(ui.exit && OP("disconnect"));
   ui.exit = false; sync_now();
   CHECK(accept_page(ui.seq,"item",false,0));CHECK(is("expired"));
-  sync_now(); CHECK(accept_page(ui.seq,"cart",false,601)); CHECK(is("expired"));
+  sync_now(); CHECK(accept_page(ui.seq,"cart",false,14400)); CHECK(is("cart"));
+  sync_now(); CHECK(accept_page(ui.seq,"cart",false,14401)); CHECK(is("expired"));
   sync_now(); CHECK(accept_page(ui.seq,"cart",false,42)); CHECK(is("cart"));
   press("down"); seq=ui.seq;reset_page("lost"); CHECK(!ui.request && !ui.edit && is("lost"));
   CHECK(!accept_page(seq,"item",false,32)); press("select"); CHECK(OP("sync"));

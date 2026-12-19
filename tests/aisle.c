@@ -858,9 +858,22 @@ static void bridge_wait(const char *mode){
   }
   CHECK(is("done") && eligible() && sends==before+4 && label("All collected")>=0 && getchar()==EOF);
 }
+static void four_hour_launch(void){
+  stop("setup");open_trip=true;sync_now();send_request(NULL);CHECK(SENT(Op,"launch"));
+  page("Pear","3","trip\t0\t4" ALL,"1/5 here");STR(Hint,"SHOP");STR(Action,A);NUM(Token,14400);show();
+  CHECK(active("Pear") && expiry && !strcmp(ui.token,A));
+  advance(11*60*1000);paint();CHECK(active("Pear") && expiry && !strcmp(ui.token,A));
+  advance((14400-11*60)*1000-1);CHECK(expiry);
+  advance(1);CHECK(is("expired") && !ui.token[0] && !waiting && !expiry);
+  open_trip=true;sync_now();send_request(NULL);CHECK(SENT(Op,"launch"));
+  page("Pear","3","trip\t0\t4" ALL,"1/5 here");STR(Hint,"SHOP");STR(Action,B);NUM(Token,14401);show();
+  CHECK(is("invalid") && !ui.token[0] && !expiry);
+  stop("setup");advance(800);
+}
 int main(int argc,char **argv){
   if(argc==3 && !strcmp(argv[1],"--bridge")){bridge_wait(argv[2]);return 0;}
   saved_launch();
+  four_hour_launch();
   view_wait_expiry();
   remember_boundary();
   approval_boundary();

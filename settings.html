@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-i/CWg75EGMTBDnwTsle3+Et4V13SdW9fL/PDLHDVi3o='; style-src 'sha256-1o5/WQEo6LWInhxrkApfwfgisuIDChHjjULHAhGintQ='; base-uri 'none'; form-action 'none'; frame-src 'none'; connect-src 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-S6yfiWVkzixmHQLTPbMlcPujdaX6Y9MAV4iQBJw2nD8='; style-src 'sha256-1o5/WQEo6LWInhxrkApfwfgisuIDChHjjULHAhGintQ='; base-uri 'none'; form-action 'none'; frame-src 'none'; connect-src 'none'">
 <title>Pantry · Connect Nextcloud</title>
 <style>
 :root {
@@ -103,7 +103,7 @@ fieldset { min-width:0; border:0; padding:0; margin:0; }
 </section>
 <section hidden id="credentials">
 <fieldset id="access" disabled>
-<p class="safety">Use a separate account with no private data and a dedicated, revocable app password, not your main password. Item labels may appear in diagnostics. Access lasts up to 10 minutes. Only the owner of a solo trip can shop. Edit on your phone between watch actions, not at the same time. Don’t share the trip or switch stores.</p>
+<p class="safety">Use a separate account with no private data and a dedicated, revocable app password, not your main password. Item labels may appear in diagnostics. Access lasts up to 4 hours. Only the owner of a solo trip can shop. Edit on your phone between watch actions, not at the same time. Don’t share the trip or switch stores.</p>
 <label for="login">Nextcloud username</label>
 <input id="login" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="128">
 <label for="pass">App password</label>
@@ -115,12 +115,12 @@ fieldset { min-width:0; border:0; padding:0; margin:0; }
 </fieldset>
 </section>
 <section hidden id="returning">
-<p class="safety">Use only your own limited account. Access lasts up to 10 minutes. Item labels may appear in diagnostics. Only shop on a solo trip. Don’t switch stores or edit on your phone during watch actions.</p>
+<p class="safety">Use only your own limited account. Access lasts up to 4 hours. Item labels may appear in diagnostics. Only shop on a solo trip. Don’t switch stores or edit on your phone during watch actions.</p>
 <p class="scope" id="restoreScope"></p>
 <button id="restore" disabled>Sign in</button>
 </section>
 <section hidden id="finish">
-<p id="temporary" class="scope">Access lasts up to 10 minutes. A restart or update can end it sooner. Sign-in isn’t saved. Revoke the app password in Nextcloud when you’re done.</p>
+<p id="temporary" class="scope">Access lasts up to 4 hours. A restart or update can end it sooner. Sign-in isn’t saved. Revoke the app password in Nextcloud when you’re done.</p>
 </section>
 <section hidden id="saving">
 <p class="scope">Wait for a solo trip on your watch. You can shop either way. Remember sign-in saves the address, username, account ID and app password in readable phone preferences. Future solo trips open ready to shop: anyone using this watch can add items, return selected cart items and undo the last watch addition. Opening Pantry never changes the cart. Forget the login to stop automatic access.</p>
@@ -228,7 +228,7 @@ node('save').onclick = function(){
     }
     if (code === 'saved') {
       stored = 'saved';
-      return receipt('Sign-in saved. Future solo trips open ready to shop. Access lasts up to 10 minutes per session.');
+      return receipt('Sign-in saved. Future solo trips open ready to shop. Access lasts up to 4 hours per session.');
     }
     receipt('Couldn’t confirm saving. Check session. Revoke the app password in Nextcloud if unsure.');
   });

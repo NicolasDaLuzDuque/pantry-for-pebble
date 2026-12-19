@@ -3,6 +3,9 @@ var transport = require('./transport');
 var client = require('./client');
 // Live pilot: expose opt-in only. Ordinary sign-in never saves.
 var SAVED_SIGN_IN = true;
+// Match ACCESS_MAX_SECONDS on the watch. Setup and storage intents use
+// separate, short deadlines and never inherit the access window.
+var ACCESS_MAX_MS = 4 * 60 * 60 * 1000;
 module.exports = function controller(env, notify) {
   var prefs = SAVED_SIGN_IN ? require('./remember')(env) : null;
   var draft, draftTimer, expectedUser, removal, auto, boundRecord;
@@ -34,25 +37,51 @@ module.exports = function controller(env, notify) {
       shopping:msg.remember === 'shop-v2',since:now()};
     var armed = draftTimer = env.setTimeout(function(){ if (armed === draftTimer) discard(); },120000);
   }
-  var deadline, overrun, editing, reopening, port, gate, sessionEvent, reader, expiry, started, duration;
+  var deadline, overrun, editing, reopening, port, gate, sessionEvent, reader, expiry, setupStarted;
+  // The access clock outlives a failed transport or an undelivered page.
+  // It carries no authority: a retry must build a new validated reader.
+  var accessUntil, accessSeen, accessEstablished, accessInvalid, accessRestartAt;
   function now() { return env.now ? env.now() : Date.now(); }
-  function expired() {
-    var age = now()-started;
-    return expiry !== undefined && (age < 0 || age >= duration);
+  function accessRemaining(time) {
+    if (accessUntil === undefined) return 0;
+    // A suspended timer cannot detect wall-clock rollback. Reject any
+    // regression observed during active access, and latch expiry so a
+    // later clock change cannot revive the grant (even after status).
+    if (accessInvalid || !(time >= accessSeen && time < accessUntil)) {
+      accessInvalid = true;
+      accessRestartAt = accessUntil;
+      return 0;
+    }
+    accessSeen = time;
+    return accessUntil-time;
   }
-  function remaining() {
-    var age = now()-started;
-    return age >= 0 && age < duration ? Math.floor((duration-age)/1000) : 0;
+  function remainingMs() { return accessRemaining(now()); }
+  function expired() {
+    if (expiry === undefined) return false;
+    if (setupStarted === undefined) return !remainingMs();
+    var age = now()-setupStarted;
+    return age < 0 || age >= 120000;
+  }
+  // Keep the restart floor even if a fresh negotiation is denied. A new
+  // connection or saved launch must not re-arm before the old cutoff.
+  function canStartAccess(time) {
+    return isFinite(time) && (accessRestartAt === undefined || time >= accessRestartAt);
   }
   function arm(ms) {
     if (expiry !== undefined) env.clearTimeout(expiry);
-    started = now();
-    duration = ms;
     var armed = expiry = env.setTimeout(function() {
       if (expiry !== armed) return;
       reset();
       notify({State:'expired'});
     }, ms);
+  }
+  function startAccess(since, established) {
+    setupStarted = undefined;
+    accessUntil = since+ACCESS_MAX_MS;
+    accessSeen = since;
+    accessEstablished = established;
+    accessInvalid = false;
+    arm(ACCESS_MAX_MS);
   }
   // Check again after every await: app timers can be suspended with the phone.
   function ended() {
@@ -82,6 +111,9 @@ module.exports = function controller(env, notify) {
           if (fn === active.change && (!error || error === 'timeout' || error === 'offline') && turn && turn()) return;
           done(error,data);
         });
+        // The saved-record bridge and operation budget check run above.
+        // Sample again immediately before dispatch, including for a POST.
+        if (expired()) return done('expired');
         fn.apply(active,args);
       };
     }
@@ -92,22 +124,37 @@ module.exports = function controller(env, notify) {
     if (deadline !== undefined) env.clearTimeout(deadline);
     deadline = overrun = undefined;
   }
-  function endAccess() {
+  function endAccess(keepClock) {
     stopDeadline();
-    if (expiry !== undefined) env.clearTimeout(expiry);
-    expiry = undefined;
+    if (!keepClock) {
+      if (expiry !== undefined) {
+        if (setupStarted === undefined) {
+          remainingMs();
+          // A first saved launch that never granted access is not a
+          // revalidation. Discard its provisional clock, not the old floor.
+          if (!accessEstablished) accessUntil = undefined;
+        }
+        env.clearTimeout(expiry);
+      }
+      expiry = setupStarted = undefined;
+    }
     if (reader) reader.close();
     else if (port) port.close();
     editing = reopening = false;
     boundRecord = auto = reader = port = sessionEvent = expectedUser = null;
   }
-  function reset() {
+  function reset(keepClock) {
     var pending = gate && gate.pending;
     retireRemoval();
     discard();
-    endAccess();
+    endAccess(keepClock);
     gate = null;
     if (pending) pending('blocked');
+  }
+  function disconnect() {
+    if (accessUntil !== undefined) remainingMs();
+    accessUntil = undefined;
+    reset();
   }
   // Non-secret freshness tag, not an authorization mechanism. The timestamp
   // and random boot salt separate restarts without requiring storage in PKJS.
@@ -148,7 +195,7 @@ module.exports = function controller(env, notify) {
     }
     if (expired()) reset();
     if (exact(msg,'op') && msg.op === 'disconnect') {
-      reset(); notify({State:'setup'}); return reply('disconnected');
+      disconnect(); notify({State:'setup'}); return reply('disconnected');
     }
     if (!msg || typeof msg.ticket !== 'string' || !/^[0-9a-f]{32}$/.test(msg.ticket)) return reply('blocked');
     if (prefs && msg.op === 'prepareForget' && exact(msg,'op ticket')) return reply(prepareRemoval(msg.ticket));
@@ -162,7 +209,7 @@ module.exports = function controller(env, notify) {
       // deletion must still end access and cancel outstanding requests.
       var result = prefs.remove(intent.raw);
       if (result === 'blocked') return reply(result);
-      reset();
+      disconnect();
       notify({State:'setup'});
       return reply(result);
     }
@@ -209,6 +256,7 @@ module.exports = function controller(env, notify) {
         gate.pending = null;
         if (state !== 'verified') { reset(); return reply(state); }
         gate.phase = 'confirm';
+        setupStarted = now();
         arm(120000);
         notify({State:gate.edit?'confirmCart':'confirm',Hint:gate.label,Token:gate.event});
         reply((gate.edit?'verifiedEdit:':'verified:')+gate.label);
@@ -232,6 +280,9 @@ module.exports = function controller(env, notify) {
         'base consent label login op pass ticket'));
     if (handoff && gate.phase === 'allowed' && msg.consent === true &&
         (!gate.edit || (msg.editConsent === true && msg.returns === true))) {
+      var since = now();
+      accessRemaining(since);
+      if (!canStartAccess(since)) { reset(); notify({State:'expired'}); return reply('blocked'); }
       var input = msg;
       if (gate.saved) {
         // Never attach credentials to the original bridge object. Re-read
@@ -253,7 +304,7 @@ module.exports = function controller(env, notify) {
       editing = gate.edit;
       sessionEvent = gate.event;
       gate = null;
-      arm(600000);
+      startAccess(since,true);
       reader = editing ? require('./editor')(bound(port),function(){return challenge(null,null).event;},nextToken) : client(bound(port),null,nextToken);
       var event = sessionEvent;
       if (reply('linked') !== false && event === sessionEvent) notify({State:'linked',Token:event});
@@ -262,9 +313,16 @@ module.exports = function controller(env, notify) {
   // Only a native launch can start a saved read. PKJS ready, ordinary sync,
   // configuration status and page visibility never consult the network for it.
   function launch(reply,scope,seq,remember) {
+    var needsTimer = !scope && expiry === undefined;
+    if (needsTimer) {
+      var time = now();
+      accessRemaining(time);
+      if (!canStartAccess(time)) return reply({State:'expired'});
+    }
     var result = prefs ? prefs.read() : {state:'unavailable'};
     if (!result.record) {
       if (scope) reset();
+      else endAccess();
       return reply({State:result.state === 'empty' ? 'noLogin' :
         result.state === 'invalid' ? 'badSave' : 'noStorage'});
     }
@@ -276,7 +334,13 @@ module.exports = function controller(env, notify) {
       if (auto.raw !== JSON.stringify(account)) { reset(); return reply({State:'replaced'}); }
       reader.close();
       reader = null;
-    } else arm(600000);
+    } else if (needsTimer) {
+      var since = now(), left = accessRemaining(since);
+      if (!canStartAccess(since)) return reply({State:'expired'});
+      if (left) arm(left);
+      else startAccess(since,false);
+    }
+    if (expired()) { reset(); return reply({State:'expired'}); }
     auto = {raw:JSON.stringify(account),opening:true,promoting:!!scope,seq:seq,remember:remember,issued:issued};
     expectedUser = account.uid;
     var active = port = transport(env,account.base,shopping);
@@ -308,7 +372,7 @@ module.exports = function controller(env, notify) {
         // cannot accept that Seq: retire only the obsolete saved read,
         // not an independently prepared Forget, and revalidate from scratch.
         if (seq !== undefined && seq === auto.seq) return;
-        endAccess();
+        endAccess(true);
         return launch(reply,null,seq);
       }
       if (reader && !auto && (!expectedUser || (boundRecord && !editing))) {
@@ -328,14 +392,18 @@ module.exports = function controller(env, notify) {
         }
         return watch('sync',reply);
       }
-      reset();
+      // Reopen against current server state with a fresh transport and
+      // actions, but keep the fixed deadline of still-live phone access.
+      reset(true);
       return launch(reply,null,seq);
     }
-    if (op === 'disconnect') reset();
+    if (op === 'disconnect') disconnect();
     if (expired()) { reset(); return reply({State:'expired'}); }
     if (op === 'cancel') {
       if (!token || token !== (gate ? gate.event : sessionEvent)) return reply({State:'stale'});
-      reset(); return reply({State:'setup'});
+      if (gate) reset();
+      else disconnect();
+      return reply({State:'setup'});
     }
     if (op === 'approveEdit') return reply({State:'stale'});
     if (op === 'approve' || op === 'approveCart') {
@@ -429,7 +497,7 @@ module.exports = function controller(env, notify) {
         // mutation, token, scope, timestamp or receipt belongs in preferences.
         if (auto.remember) {
           var age = now()-auto.issued;
-          if (!(age >= 0 && age < 120000) || !remaining()) { reset(); return reply({State:'expired'}); }
+          if (!(age >= 0 && age < 120000) || !remainingMs()) { reset(); return reply({State:'expired'}); }
           var saved = prefs.rememberShopping(auto.raw);
           if (!saved) { reset(); return reply({State:'saveUnknown'}); }
           auto.raw = saved;
@@ -442,8 +510,11 @@ module.exports = function controller(env, notify) {
         catch (ignore) { reset(); return reply({State:'blocked'}); }
       }
       if (reader && page.Title) {
-        page.Token = remaining();
-        if (!page.Token) { reset(); return reply({State:'expired'}); }
+        var left = remainingMs();
+        if (!left) { reset(); return reply({State:'expired'}); }
+        accessEstablished = true;
+        // Whole seconds are only a watch UI hint, not authorization.
+        page.Token = Math.ceil(left/1000);
       }
       reply(page);
     }

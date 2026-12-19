@@ -2,6 +2,7 @@ const {test}=require('node:test');
 const assert=require('node:assert/strict');
 module.exports=function({boot,settings,cartTrial,base,transport,forms,consent,flush,proof,identity,caps,stock,envelope}){
 const key='pantry.saved.v1',bundle=!!process.env.BUNDLE;
+const MAX_ACCESS_SECONDS=4*60*60, MAX_ACCESS_MS=MAX_ACCESS_SECONDS*1000;
 function prefs(){
   const map=new Map([['unrelated','unchanged']]),writes=[];
   return {map,writes,getItem(k){return map.has(k)?map.get(k):null;},
@@ -142,12 +143,12 @@ test('remember: recreation restores nothing automatically; saved view is read on
       assert.ok(url.startsWith(base+'/ocs/'));assert.equal(opt.redirect,'error');assert.equal(opt.credentials,'omit');
       assert.ok(opt.headers.Authorization==='Basic '+btoa(input.login+':'+input.pass));validated++;return network(url,opt);
     };
-    const item=await c.send('sync');assert.equal(item.State,'item');assert.equal(item.Token,600);assert.equal(validated,8);
+    const item=await c.send('sync');assert.equal(item.State,'item');assert.equal(item.Token,MAX_ACCESS_SECONDS);assert.equal(validated,8);
     assert.equal(item.Undo,undefined);assert.equal(!!item.Action,mode==='shop');assert.notEqual(item.Action,previous.Action);
     for(const op of ['undo','check','return'])assert.equal((await c.send(op,receipt.Action,receipt.Ref)).State,'stale');
     assert.equal(c.posts.length,0);assert.deepEqual(store.writes,['set']);
     if(mode==='shop'){assert.equal((await c.send('check',item.Action)).Buzz,1);assert.equal(c.posts.length,1);}
-    now+=600000;assert.equal(await b.status(),'none:saved');assert.equal(b.watch('sync').State,'expired');
+    now+=MAX_ACCESS_MS;assert.equal(await b.status(),'none:saved');assert.equal(b.watch('sync').State,'expired');
     for(const s of [input.pass,input.login,base])assert.ok(!JSON.stringify(b.out).includes(s));
   }
 });
@@ -192,7 +193,7 @@ for(const method of ['GET','POST'])test('remember: stale Forget leaves a restore
   const store=prefs(),first=record(),replacement=record();assert.ok(first!==replacement);store.map.set(key,first);
   const b=runtime(store);let now=1000;b.env.now=()=>now;
   const {msg}=await grant(b,'shop');assert.equal(await b.config(msg),'linked');
-  const c=await cartTrial(b),item=await c.send('sync');assert.ok(item.Action);assert.equal(item.Token,600);
+  const c=await cartTrial(b),item=await c.send('sync');assert.ok(item.Action);assert.equal(item.Token,MAX_ACCESS_SECONDS);
   now+=60000;
   let release,signal;const network=c.env.fetch;
   c.env.fetch=(url,opt)=>{
@@ -211,9 +212,9 @@ for(const method of ['GET','POST'])test('remember: stale Forget leaves a restore
   assert.equal(signal.aborted,false);assert.deepEqual([...b.timers],timers);assert.equal(c.trace.length,requests);
   assert.equal(await b.status(),'temporary:saved');
   release();await flush();const replies=b.out.slice(n);assert.equal(replies.length,1);
-  assert.equal(replies[0].Seq,809);assert.equal(replies[0].Hint,'EDIT');assert.equal(replies[0].Token,540);
+  assert.equal(replies[0].Seq,809);assert.equal(replies[0].Hint,'EDIT');assert.equal(replies[0].Token,MAX_ACCESS_SECONDS-60);
   assert.equal(!!replies[0].Buzz,method==='POST');assert.equal(c.posts.length,Number(method==='POST'));
-  now+=540000;assert.equal(await b.status(),'none:saved');assert.equal(c.watch('sync',810).State,'expired');
+  now+=(MAX_ACCESS_MS-60000);assert.equal(await b.status(),'none:saved');assert.equal(c.watch('sync',810).State,'expired');
 });
 test('remember: ambiguous Forget still ends shopping and aborts held work without claiming deletion',async()=>{
   for(const fault of ['denied','silent','after']){
@@ -585,6 +586,276 @@ test('launch: legacy saved account after a completed trip and cold runtime opens
 });
 function saved(){const store=prefs();store.map.set(key,record());return store;}
 function shoppingRecord(raw){return JSON.stringify({...JSON.parse(raw),v:2,shopping:true});}
+async function timedShopping(mode) {
+  const store=mode==='ordinary'?prefs():saved(),b=runtime(store);
+  let now=1000;b.env.now=()=>now;
+  if(mode==='remembered')store.map.set(key,shoppingRecord(store.map.get(key)));
+  else assert.equal(await b.config((await grant(b,mode==='ordinary'?'fresh':'shop')).msg),'linked');
+  const c=mode==='remembered'?await launchTrial(store,b):await cartTrial(b);
+  return {c,store,setAge:ms=>{now=1000+ms;},open:()=>c.send(mode==='remembered'?'launch':'sync')};
+}
+for(const mode of ['ordinary','saved restore','remembered'])test('four-hour access: '+mode+' works past ten minutes and stops at the original cap',async()=>{
+  const {c,store,setAge,open}=await timedShopping(mode),first=await open();
+  assert.equal(first.State,'item');assert.ok(first.Action);assert.equal(c.posts.length,0);
+  setAge(11*60*1000);
+  const refreshed=await c.send('sync');assert.equal(refreshed.State,'item');
+  assert.equal(first.Token,MAX_ACCESS_SECONDS);
+  assert.equal(refreshed.Token,MAX_ACCESS_SECONDS-11*60);
+  const receipt=await c.send('check',refreshed.Action);
+  assert.equal(receipt.Buzz,1);assert.equal(c.posts.length,1);
+  setAge(MAX_ACCESS_MS-1000);
+  const last=await c.send('sync');assert.equal(last.Token,1);assert.ok(last.Action);
+  const requests=c.trace.length;
+  setAge(MAX_ACCESS_MS);
+  assert.equal(await c.status(),mode==='ordinary'?'none:empty':'none:saved');
+  assert.equal((await c.send('check',last.Action)).State,'expired');
+  assert.equal((await c.send('sync')).State,'setup');
+  assert.equal(c.posts.length,1);assert.equal(c.trace.length,requests);assert.deepEqual(store.writes,[]);
+});
+for(const mode of ['ordinary','remembered'])test('four-hour access: '+mode+' relaunch rotates actions without renewing access',async()=>{
+  const {c,store,setAge,open}=await timedShopping(mode),first=await open();
+  const [expiry]=c.timers.keys();assert.equal(c.timers.get(expiry),MAX_ACCESS_MS);
+  const added=await c.send('check',first.Action);assert.ok(added.Undo);
+  setAge(60*1000);
+  const early=await c.send('launch');assert.equal(early.Token,first.Token-60);
+  setAge(2*60*60*1000);
+  const reopened=await c.send('launch');assert.equal(reopened.Hint,'SHOP');assert.equal(reopened.Token,2*60*60);
+  assert.ok(reopened.Action&&reopened.Action!==early.Action&&reopened.Action!==added.Action&&!reopened.Buzz&&!reopened.Undo);
+  assert.equal((await c.send('undo',added.Action)).State,'stale');assert.equal(c.posts.length,1);
+  setAge(MAX_ACCESS_MS-1000);
+  const last=await c.send('launch');assert.equal(last.Token,1);
+  assert.deepEqual([...c.timers.keys()],[expiry]);
+  setAge(MAX_ACCESS_MS);assert.equal((await c.send('check',last.Action)).State,'expired');
+  assert.equal((await c.send('sync')).State,'setup');
+  const restarted=await c.send('launch');
+  if(mode==='remembered'){
+    assert.equal(restarted.Token,MAX_ACCESS_SECONDS);assert.ok(restarted.Action&&!restarted.Undo);
+    assert.equal((await c.send('check',last.Action)).State,'stale');
+  }else assert.equal(restarted.State,'noLogin');
+  assert.equal(c.posts.length,1);assert.deepEqual(store.writes,[]);
+});
+for(const mode of ['ordinary','remembered'])test('review deadline: '+mode+' fails closed on a rollback within the active range',async()=>{
+  const {c,store,setAge,open}=await timedShopping(mode),first=await open();
+  setAge(MAX_ACCESS_MS-2000);
+  const last=await c.send('sync');assert.equal(last.Token,2);assert.ok(last.Action);
+  const requests=()=>mode==='remembered'?c.requests.length:c.trace.length;
+  const count=requests();
+  setAge(MAX_ACCESS_MS-62000);
+  const rolled=await c.send(mode==='remembered'?'launch':'sync');
+  assert.deepEqual(rolled,{Seq:rolled.Seq,State:'expired'});
+  assert.equal((await c.send('launch')).State,'expired');
+  // Merely catching up to the last observed time does not revive anything.
+  setAge(MAX_ACCESS_MS-2000);
+  assert.equal((await c.send('launch')).State,'expired');
+  assert.ok(!(await c.send('check',last.Action)).Action);
+  assert.equal(requests(),count);assert.equal(c.posts.length,0);
+  setAge(MAX_ACCESS_MS);
+  if(mode==='ordinary')assert.equal((await c.send('launch')).State,'noLogin');
+  else {
+    c.sim.account='changed';
+    assert.equal((await c.send('launch')).State,'auth');
+    const calls=c.requests.slice(count);
+    assert.equal(calls.length,2);assert.ok(calls[0].url.startsWith(base+caps));
+    assert.equal(calls[0].opt.headers.Authorization,undefined);assert.ok(calls[1].url.startsWith(base+identity));
+    c.sim.account='demo';
+    setAge(MAX_ACCESS_MS-1);
+    assert.equal((await c.send('launch')).State,'expired');assert.equal(c.requests.length,count+2);
+    setAge(MAX_ACCESS_MS);
+    const reopened=await c.send('launch');
+    assert.equal(reopened.Token,MAX_ACCESS_SECONDS);assert.ok(reopened.Action&&reopened.Action!==last.Action);
+    assert.equal((await c.send('check',first.Action)).State,'stale');
+    assert.equal((await c.send('check',last.Action)).State,'stale');
+  }
+  assert.equal(c.posts.length,0);assert.deepEqual(store.writes,[]);
+});
+test('review deadline: status latches expiry so a rollback cannot revive the old action',async()=>{
+  const {c,store,setAge,open}=await timedShopping('remembered'),first=await open();
+  const count=c.requests.length,events=c.out.length,timers=[...c.timers];
+  setAge(MAX_ACCESS_MS);assert.equal(await c.status(),'none:saved');
+  assert.equal(c.requests.length,count);assert.equal(c.out.length,events);assert.deepEqual([...c.timers],timers);
+  setAge(MAX_ACCESS_MS-2000);
+  assert.equal(await c.status(),'none:saved');
+  assert.equal((await c.send('check',first.Action)).State,'expired');
+  assert.equal((await c.send('launch')).State,'expired');
+  assert.equal(c.requests.length,count);assert.equal(c.posts.length,0);assert.deepEqual(store.writes,[]);
+});
+for(const stage of ['read','precheck','submitted'])test('review deadline: rollback during held '+stage+' cannot advance the operation',async()=>{
+  const {c,store,setAge,open}=await timedShopping('remembered'),first=await open();
+  setAge(MAX_ACCESS_MS-2000);
+  let release;
+  if(stage==='submitted')c.sim.before=()=>new Promise(r=>release=r);
+  else c.sim.intercept=()=>new Promise(r=>release=r);
+  const seq=861;
+  c.watch(stage==='read'?'sync':'check',seq,stage==='read'?undefined:first.Action);await flush();
+  assert.ok(release);
+  const count=c.requests.length;
+  // Roll back less than the time since this operation started. Its own
+  // request budget still looks valid; the access clock must catch it.
+  setAge(MAX_ACCESS_MS-1000);assert.equal(await c.status(),'temporary:saved');
+  setAge(MAX_ACCESS_MS-1500);release();await flush();
+  assert.deepEqual(c.out.filter(x=>x.Seq===seq),[{Seq:seq,State:'expired'}]);
+  assert.equal((await c.send('launch')).State,'expired');assert.equal(c.requests.length,count);
+  assert.equal(c.posts.length,Number(stage==='submitted'));assert.deepEqual(store.writes,[]);
+});
+test('review deadline: reaching the exact cutoff while checking the saved record blocks the next request',async()=>{
+  const {c,store,setAge,open}=await timedShopping('remembered'),first=await open();
+  const count=c.requests.length,read=store.getItem;let reads=0;
+  setAge(MAX_ACCESS_MS-1);
+  store.getItem=k=>{if(++reads===2)setAge(MAX_ACCESS_MS);return read(k);};
+  const response=await c.send('check',first.Action);
+  assert.equal(response.State,'expired');assert.equal(c.requests.length,count);
+  assert.equal(c.posts.length,0);assert.deepEqual(store.writes,[]);
+});
+test('review deadline: repeated saved relaunches in the final millisecond never start a fresh window',async()=>{
+  const {c,store,setAge,open}=await timedShopping('remembered');await open();
+  const timers=[...c.timers];
+  setAge(MAX_ACCESS_MS-1);
+  const pages=[await c.send('launch'),await c.send('launch')];
+  assert.deepEqual(pages.map(x=>[x.State,x.Token]),[['item',1],['item',1]]);
+  assert.ok(pages[0].Action&&pages[1].Action&&pages[0].Action!==pages[1].Action);
+  assert.deepEqual([...c.timers],timers);
+  const count=c.requests.length;
+  setAge(MAX_ACCESS_MS);
+  assert.equal((await c.send('check',pages[1].Action)).State,'expired');
+  assert.equal(c.requests.length,count);assert.equal(c.posts.length,0);
+  const fresh=await c.send('launch');assert.equal(fresh.Token,MAX_ACCESS_SECONDS);assert.ok(fresh.Action);
+  assert.equal((await c.send('check',pages[1].Action)).State,'stale');assert.deepEqual(store.writes,[]);
+});
+const retryCases=[
+  ['capabilities HTTP 503','offline',caps,503],
+  ['capabilities HTTP 401','auth',caps,401],
+  ['capabilities invalid body','invalid',caps,'invalid'],
+  ['capabilities unsupported version','unsupported',caps,'unsupported'],
+  ['capabilities timeout','timeout',0,8000],
+  ['identity HTTP 401','auth',identity,401],
+  ['current trip HTTP 503','offline','/sessions/current',503],
+  ['current trip closed','closed','/sessions/current','closed'],
+  ['items HTTP 503','offline','/items',503],
+  ['review invalid body','invalid','/review','invalid'],
+  ['held whole read timeout','timeout',8,18000],
+  ['unavailable saved record','noStorage'],
+  ['invalid saved record','badSave'],
+  ['consecutive failures and lost delivery','offline'],
+];
+for(const [name,state,path,fault] of retryCases)test('re-review: '+name+' does not renew a saved relaunch',async()=>{
+  const {c,store,setAge,open}=await timedShopping('remembered'),first=await open();
+  const raw=store.map.get(key),network=c.env.fetch;
+  setAge(MAX_ACCESS_MS-500);
+  async function rejectAt(suffix,value) {
+    c.env.fetch=async (url,opt)=>{
+      const response=await network(url,opt);
+      if(!url.endsWith(suffix+'?format=json'))return response;
+      if(value==='invalid')return {...response,text:async()=>'{'};
+      if(value==='unsupported')return {...response,text:async()=>envelope(stock('0.38.0'))};
+      if(value==='closed')return {...response,text:async()=>envelope({...c.sim.session,live:false})};
+      return {...response,status:value};
+    };
+    const refused=await c.send('launch');c.env.fetch=network;return refused;
+  }
+  let refused;
+  if(typeof path==='number'){
+    const held=await heldLaunch(c,870,path),timeout=[...c.timers].find(([,delay])=>delay===fault)[0];
+    timeout();await flush();assert.ok(held.signal.aborted);
+    const requests=c.requests.length;held.release();await flush();assert.equal(c.requests.length,requests);
+    const replies=c.out.filter(x=>x.Seq===870);assert.equal(replies.length,1);[refused]=replies;
+  }else if(path)refused=await rejectAt(path,fault);
+  else if(state==='noStorage'){
+    const read=store.getItem;store.getItem=()=>{throw Error('unavailable');};
+    refused=await c.send('launch');store.getItem=read;
+  }else if(state==='badSave'){
+    store.map.set(key,'invalid');refused=await c.send('launch');store.map.set(key,raw);
+  }else {
+    refused=await rejectAt(caps,503);
+    assert.equal((await rejectAt(identity,401)).State,'auth');
+    assert.equal((await rejectAt('/review','invalid')).State,'invalid');
+    const send=c.env.Pebble.sendAppMessage;
+    c.env.Pebble.sendAppMessage=()=>{throw Error('lost delivery');};
+    assert.equal(await rejectAt(caps,503),undefined);c.env.Pebble.sendAppMessage=send;
+  }
+  assert.equal(refused.State,state);
+  assert.ok(!refused.Action&&!refused.Rows&&!refused.Undo&&!refused.Buzz);
+  assert.equal(await c.status(),'none:saved');assert.equal(c.timers.size,0);
+  assert.equal((await c.send('check',first.Action)).State,'setup');
+  if(name==='consecutive failures and lost delivery'){
+    const send=c.env.Pebble.sendAppMessage;
+    c.env.Pebble.sendAppMessage=()=>{throw Error('lost successful page');};
+    assert.equal(await c.send('launch'),undefined);c.env.Pebble.sendAppMessage=send;
+    assert.deepEqual([...c.timers.values()],[500]);
+  }
+  const start=c.requests.length,retry=await c.send('launch');
+  assert.equal(retry.State,'item');assert.equal(retry.Token,1);
+  assert.deepEqual([...c.timers.values()],[500]);
+  assert.ok(retry.Action&&retry.Action!==first.Action&&!retry.Undo&&!retry.Buzz);
+  const reads=c.requests.slice(start);
+  assert.equal(reads.length,9);assert.ok(reads[0].url.startsWith(base+caps));
+  assert.ok(reads[1].url.startsWith(base+identity));
+  assert.ok(reads.every(({opt},i)=>opt.method==='GET'&&!!opt.headers.Authorization===!!i));
+  assert.equal((await c.send('check',first.Action)).State,'stale');
+  setAge(MAX_ACCESS_MS);
+  assert.equal((await c.send('check',retry.Action)).State,'expired');
+  const fresh=await c.send('launch');assert.equal(fresh.Token,MAX_ACCESS_SECONDS);assert.ok(fresh.Action!==retry.Action);
+  assert.equal(c.posts.length,0);assert.deepEqual(store.writes,[]);
+});
+test('re-review: rollback after failed revalidation cannot replace the retained cutoff',async()=>{
+  const {c,store,setAge,open}=await timedShopping('remembered'),first=await open(),network=c.env.fetch;
+  setAge(MAX_ACCESS_MS-500);
+  c.env.fetch=async (url,opt)=>({...await network(url,opt),status:503});
+  assert.equal((await c.send('launch')).State,'offline');c.env.fetch=network;
+  const count=c.requests.length;
+  setAge(MAX_ACCESS_MS-60500);
+  assert.equal((await c.send('launch')).State,'expired');assert.equal(c.requests.length,count);
+  setAge(MAX_ACCESS_MS);
+  const fresh=await c.send('launch');assert.equal(fresh.Token,MAX_ACCESS_SECONDS);assert.ok(fresh.Action!==first.Action);
+  assert.equal(c.posts.length,0);assert.deepEqual(store.writes,[]);
+});
+for(const flow of ['watch disconnect','phone disconnect','explicit sign-in'])test('re-review control: '+flow+' still ends the old clock deliberately',async()=>{
+  const {c,store,setAge,open}=await timedShopping('remembered'),first=await open(),network=c.env.fetch;
+  setAge(MAX_ACCESS_MS-500);
+  c.env.fetch=async (url,opt)=>({...await network(url,opt),status:503});
+  assert.equal((await c.send('launch')).State,'offline');c.env.fetch=network;
+  if(flow==='watch disconnect')assert.equal((await c.send('disconnect')).State,'setup');
+  if(flow==='phone disconnect')assert.equal(await c.config({op:'disconnect'}),'disconnected');
+  if(flow==='explicit sign-in')assert.equal(await c.config((await grant(c,'shop')).msg),'linked');
+  const fresh=await c.send(flow==='explicit sign-in'?'sync':'launch');
+  assert.equal(fresh.Token,MAX_ACCESS_SECONDS);assert.ok(fresh.Action!==first.Action);
+  assert.equal((await c.send('check',first.Action)).State,'stale');
+  assert.equal(c.posts.length,0);assert.deepEqual(store.writes,[]);
+});
+for(const fault of ['trip','identity','denied'])test('four-hour access: server '+fault+' stops old actions after eleven minutes',async()=>{
+  const {c,store,setAge,open}=await timedShopping('remembered'),first=await open();
+  setAge(11*60*1000);
+  if(fault==='trip')c.sim.session.id=71;
+  if(fault==='identity')c.sim.account='other';
+  if(fault==='denied')c.sim.status=401;
+  const refused=await c.send('check',first.Action);
+  assert.equal(refused.State,fault==='trip'?'replaced':'auth');
+  assert.equal((await c.send('check',first.Action)).State,'setup');
+  assert.equal(c.posts.length,0);assert.deepEqual(store.writes,[]);
+});
+test('four-hour access: collecting the last item leaves the live trip and Undo intact',async()=>{
+  const {c,setAge,open}=await timedShopping('ordinary');
+  let page=await open();setAge(11*60*1000);
+  for(let i=c.sim.items.length;i>0;i--)page=await c.send('check',page.Action);
+  assert.equal(page.Title,'All collected');assert.equal(page.State,'done');assert.ok(page.Buzz&&page.Undo);
+  assert.equal(c.sim.session.live,true);assert.ok(c.posts.every(({url})=>url.endsWith('/check?format=json')));
+  const undone=await c.send('undo',page.Action);assert.equal(undone.State,'item');
+  assert.ok(c.posts.at(-1).url.endsWith('/uncheck?format=json'));
+});
+for(const stage of ['read','precheck','submitted'])test('four-hour access: suspended clock expiry during '+stage+' blocks further requests and receipts',async()=>{
+  const {c,setAge,open}=await timedShopping('ordinary'),first=await open();
+  setAge(MAX_ACCESS_MS-1000);
+  let release;
+  if(stage==='submitted')c.sim.before=()=>new Promise(r=>release=r);
+  else c.sim.intercept=()=>new Promise(r=>release=r);
+  const seq=860;
+  c.watch(stage==='read'?'sync':'check',seq,stage==='read'?undefined:first.Action);await flush();
+  assert.ok(release,'request held just before the cap');
+  const requests=c.trace.length;
+  setAge(MAX_ACCESS_MS);release();await flush();
+  assert.deepEqual(c.out.filter(x=>x.Seq===seq),[{Seq:seq,State:'expired'}]);
+  assert.equal(c.trace.length,requests);assert.equal(c.posts.length,Number(stage==='submitted'));
+  assert.equal((await c.send('sync')).State,'setup');assert.equal(c.timers.size,0);
+});
 test('shopping preference: explicit watch choice only, then each launch issues a new solo action without a POST',async()=>{
   const store=saved(),raw=store.map.get(key),a=await launchTrial(store);let now=500;a.env.now=()=>now;
   const first=await a.send('launch');assert.match(first.Hint,/^V/);assert.ok(!first.Action);
@@ -593,12 +864,12 @@ test('shopping preference: explicit watch choice only, then each launch issues a
   assert.equal(await a.config({op:'rememberShop',ticket,token:ticket}),'blocked');
   assert.equal((await a.send('rememberShop',one.Action)).State,'stale');assert.deepEqual(store.writes,[]);
   now+=60000;const item=await a.send('rememberShop',ticket);
-  assert.equal(item.Hint,'SHOP');assert.equal(item.Token,540);assert.ok(item.Action&&item.Action!==one.Action);
+  assert.equal(item.Hint,'SHOP');assert.equal(item.Token,MAX_ACCESS_SECONDS-60);assert.ok(item.Action&&item.Action!==one.Action);
   assert.ok(!item.Buzz&&!item.Undo);assert.equal(a.posts.length,0);assert.deepEqual(store.writes,['set']);
   assert.ok(store.map.get(key)===shoppingRecord(raw));assert.deepEqual([...store.map.keys()],['unrelated',key]);
   assert.equal((await a.send('rememberShop',ticket)).State,'stale');
   const added=await a.send('check',item.Action);assert.equal(added.Buzz,1);assert.ok(added.Undo);
-  now+=30000;const warm=await a.send('launch');assert.equal(warm.Hint,'SHOP');assert.equal(warm.Token,600);
+  now+=30000;const warm=await a.send('launch');assert.equal(warm.Hint,'SHOP');assert.equal(warm.Token,MAX_ACCESS_SECONDS-90);
   assert.ok(!warm.Undo&&!warm.Buzz&&warm.Action!==added.Action);assert.equal(a.posts.length,1);
   const b=await launchTrial(store);b.sim.session.id=71;b.sim.items[0].name='Later trip';
   const fresh=await b.send('launch');assert.equal(fresh.Hint,'SHOP');assert.equal(fresh.Title,'Later trip');
@@ -624,7 +895,7 @@ test('shopping preference: view choice on phone is not escalated on a warm launc
   const store=saved();store.map.set(key,shoppingRecord(record()));const b=runtime(store);
   let now=1000;b.env.now=()=>now;const {msg}=await grant(b,'view');assert.equal(await b.config(msg),'linked');
   const c=await launchTrial(store,b);assert.ok(!(await c.send('sync')).Action);now+=60000;
-  const p=await c.send('launch');assert.equal(p.State,'item');assert.ok(!p.Action&&!p.Hint);assert.equal(p.Token,540);
+  const p=await c.send('launch');assert.equal(p.State,'item');assert.ok(!p.Action&&!p.Hint);assert.equal(p.Token,MAX_ACCESS_SECONDS-60);
   assert.equal(c.posts.length,0);assert.deepEqual(store.writes,[]);
 });
 test('shopping preference: only exact opt-in records survive; bad or extra fields never authorize',async()=>{
@@ -638,7 +909,7 @@ test('shopping preference: denied, late, interrupted or changed approvals do not
   for(const fault of ['scope','store','owner','member','account','late','stale','expire','fraction','replace','forget','disconnect','remove','timeout']){
     const store=saved(),c=await launchTrial(store);let now=500;c.env.now=()=>now;
     let p=await c.send('launch');
-    if(fault==='fraction'){now+=598000;p=await c.send('sync');assert.equal(p.Token,2);now+=1500;}
+    if(fault==='fraction'){now+=MAX_ACCESS_MS-2000;p=await c.send('sync');assert.equal(p.Token,2);now+=1500;}
     const token=p.Hint.slice(1);
     if(fault==='scope')c.sim.session.id=71;
     if(fault==='store')c.sim.session.activeStoreId=999;
@@ -647,12 +918,13 @@ test('shopping preference: denied, late, interrupted or changed approvals do not
     if(fault==='account')c.sim.account='other';
     if(fault==='stale')await c.send('sync');
     if(fault==='late')now+=119999;
-    const hold=['late','expire','replace','forget','disconnect','remove','timeout'].includes(fault);
+    const hold=['late','expire','fraction','replace','forget','disconnect','remove','timeout'].includes(fault);
     if(hold){
       let release,n=0;c.sim.intercept=()=>{if(++n===8)return new Promise(r=>release=r);};
       c.watch('rememberShop',790,token);await flush();assert.ok(release);assert.deepEqual(store.writes,[]);
       if(fault==='late')now++;
-      if(fault==='expire')now+=600000;
+      if(fault==='expire')now+=MAX_ACCESS_MS;
+      if(fault==='fraction')now+=500;
       if(fault==='replace')store.map.set(key,record());
       if(fault==='remove')store.map.delete(key);
       if(fault==='forget')assert.equal(await c.config(await prepare(c)),'forgotten');
@@ -710,7 +982,7 @@ test('shopping preference: no stale edits after restart, preference removal, exp
     if(fault==='restart')assert.ok((await c.send('launch')).Action!==p.Action);
     if(fault==='forget')assert.equal(await c.config(await prepare(c)),'forgotten');
     if(fault==='downgrade')store.map.set(key,record());
-    if(fault==='expire')now+=600000;
+    if(fault==='expire')now+=MAX_ACCESS_MS;
     if(fault==='trip')c.sim.session.id=71;
     release();await flush();assert.equal(c.posts.length,0,fault);assert.ok(!c.out.some(x=>x.Buzz||x.Undo));
     assert.ok(!(await c.send('check',p.Action)).Buzz);assert.equal(c.posts.length,0);
@@ -718,7 +990,7 @@ test('shopping preference: no stale edits after restart, preference removal, exp
 });
 test('shopping preference: expired by delivery after readback returns no grant',async()=>{
   const store=saved(),c=await launchTrial(store);let now=500;c.env.now=()=>now;
-  const p=await c.send('launch'),write=store.setItem;store.setItem=(k,v)=>{write(k,v);now+=600000;};
+  const p=await c.send('launch'),write=store.setItem;store.setItem=(k,v)=>{write(k,v);now+=MAX_ACCESS_MS;};
   const page=await c.send('rememberShop',p.Hint.slice(1));assert.equal(page.State,'expired');
   assert.ok(!page.Action&&!page.Rows);assert.deepEqual(store.writes,['set']);assert.equal(c.timers.size,0);
   assert.equal((await c.send('sync')).State,'setup');assert.equal(c.posts.length,0);
@@ -830,15 +1102,15 @@ test('launch: a live temporary cart revalidates the same scope with fresh action
   const item=await c.send('sync'),receipt=await c.send('check',item.Action);assert.ok(receipt.Undo);
   now+=60000;
   for(const op of ['launch','sync','review','list']){
-    const page=await c.send(op);assert.ok(page.Title);assert.equal(page.Token,540);
+    const page=await c.send(op);assert.ok(page.Title);assert.equal(page.Token,MAX_ACCESS_SECONDS-60);
     assert.equal(page.Hint,op==='launch'?'SHOP':'EDIT',op);
     assert.ok(page.Action&&page.Action!==item.Action&&page.Action!==receipt.Action&&!page.Undo&&!page.Buzz,op);
     if(op==='launch')assert.notEqual(page.Rows.split('\t')[0],item.Rows.split('\t')[0]);
   }
   assert.equal((await c.send('undo',receipt.Action)).State,'stale');assert.equal(c.posts.length,1);
-  const latest=await c.send('launch');assert.equal(latest.Token,540);assert.equal(c.posts.length,1);
+  const latest=await c.send('launch');assert.equal(latest.Token,MAX_ACCESS_SECONDS-60);assert.equal(c.posts.length,1);
   assert.equal((await c.send('check',latest.Action)).Buzz,1);assert.equal(c.posts.length,2);
-  now+=540000;assert.equal((await c.send('sync')).State,'expired');assert.equal(await b.status(),'none:empty');
+  now+=(MAX_ACCESS_MS-60000);assert.equal((await c.send('sync')).State,'expired');assert.equal(await b.status(),'none:empty');
 });
 test('launch: temporary cart cannot cross scope, restore a lost write or displace another saved account',async()=>{
   for(const fault of ['scope','identity','lost','closed','solo','held','suspended','otherLogin']){
@@ -851,7 +1123,7 @@ test('launch: temporary cart cannot cross scope, restore a lost write or displac
     if(fault==='identity')c.sim.account='other';
     if(fault==='closed')c.sim.session=null;
     if(fault==='solo')c.sim.session.memberIds.push('other');
-    if(fault==='suspended')c.sim.intercept=()=>{now+=600000;};
+    if(fault==='suspended')c.sim.intercept=()=>{now+=MAX_ACCESS_MS;};
     if(fault==='otherLogin')store.map.set(key,shoppingRecord(record()));
     const p=await c.send('launch');if(release){release();await flush();assert.ok(!c.out.find(x=>x.Seq===820));}
     if(fault==='held'||fault==='otherLogin')assert.ok(p.Hint==='SHOP'&&p.Action!==item.Action&&p.Title===item.Title,fault);
@@ -883,7 +1155,8 @@ async function heldLaunch(c,seq,stage){
     return new Promise(resolve=>held.release=()=>resolve(r));
   };
   c.watch('launch',seq);await flush();assert.ok(held.release);
-  held.timers=[...c.timers.keys()];return held;
+  // A replacement retires request timers, not the original access clock.
+  held.timers=[...c.timers].filter(([,ms])=>ms!==MAX_ACCESS_MS).map(([fn])=>fn);return held;
 }
 test('launch: reopening supersedes a held first saved read, only the new Seq gets a validated view',async()=>{
   for(const stage of [0,1,7,8]){
@@ -899,7 +1172,7 @@ test('launch: reopening supersedes a held first saved read, only the new Seq get
     assert.ok(reads.some(x=>x.url.includes('/sessions/71/items?')));
     a.release();for(const timer of a.timers)timer();await flush();
     assert.deepEqual(c.out.filter(x=>x.Seq),[b]);assert.equal(c.requests.length,start+9);
-    assert.deepEqual([...c.timers.values()],[600000]);assert.equal(await c.status(),'temporary:saved');
+    assert.deepEqual([...c.timers.values()],[MAX_ACCESS_MS]);assert.equal(await c.status(),'temporary:saved');
     assert.ok(c.requests.every(x=>x.opt.method==='GET'));assert.equal(c.posts.length,0);assert.deepEqual(store.writes,[]);
     assert.ok((await c.send('shop',b.Hint.slice(1))).Action);assert.equal(c.posts.length,0);
   }
@@ -942,7 +1215,7 @@ test('launch: stale preflight and reads cannot continue after disconnect, Forget
     assert.equal(await c.config({...forms().check}),'pending');
     if(fault==='disconnect')await c.config({op:'disconnect'});
     if(fault==='forget')assert.equal(await c.config(await prepare(c)),'forgotten');
-    if(fault==='replace')store.map.set(key,record());if(fault==='expired')now+=600000;if(fault==='rollback')now--;
+    if(fault==='replace')store.map.set(key,record());if(fault==='expired')now+=MAX_ACCESS_MS;if(fault==='rollback')now--;
     release();await flush();assert.equal(c.requests.length,stage+1);assert.equal(c.timers.size,0);
     if(fault==='disconnect'||fault==='forget'){assert.ok(signal.aborted);assert.ok(!c.out.find(x=>x.Seq===88));}
     else assert.equal(c.out.at(-1).State,fault==='replace'?'replaced':'expired');
@@ -958,7 +1231,7 @@ test('launch: only dedicated watch approval for this page permits a fresh scoped
   view=await c.send('sync');assert.notEqual(view.Hint.slice(1),ticket);
   assert.equal((await c.send('shop',ticket)).State,'stale');assert.equal(c.requests.length,17);
   ticket=view.Hint.slice(1);now+=60000;
-  const item=await c.send('shop',ticket);assert.equal(item.Hint,'EDIT');assert.equal(item.Token,540);
+  const item=await c.send('shop',ticket);assert.equal(item.Hint,'EDIT');assert.equal(item.Token,MAX_ACCESS_SECONDS-60);
   assert.ok(item.Action&&item.Action!==ticket&&!item.Buzz&&!item.Undo);assert.equal(c.requests.length,26);
   assert.equal(c.posts.length,0);assert.equal((await c.send('shop',ticket)).State,'stale');
   const added=await c.send('check',item.Action);assert.equal(added.Buzz,1);assert.equal(c.posts.length,1);
@@ -973,7 +1246,7 @@ test('launch: bind approval to current trip and saved record across all async bo
     if(fault==='scope')c.sim.session.id=71;
     if(fault==='solo')c.sim.session.memberIds.push('second');
     if(fault==='replace')store.map.set(key,record());
-    if(fault==='expiry')now+=600000;
+    if(fault==='expiry')now+=MAX_ACCESS_MS;
     if(fault==='late')now+=120000;
     if(fault==='denied')c.sim.account='changed';
     if(fault==='refresh'){c.sim.status=500;assert.equal((await c.send('sync')).State,'offline');}

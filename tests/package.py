@@ -5,6 +5,7 @@ from hashlib import sha256
 import json
 from pathlib import Path
 import re
+from struct import unpack_from
 from zipfile import ZipFile
 
 pbw = Path('build') / (Path.cwd().name + '.pbw')
@@ -19,8 +20,28 @@ with ZipFile(pbw) as archive:
     assert info['watchapp']['watchface'] is False
     assert info['displayName'] == 'Pantry for Pebble'
     assert b'rememberShop' in archive.read('pebble-js-app.js')
-    assert info['versionLabel'] == '0.8.5', f"Expected 0.8.5 PBW, got {info['versionLabel']}"
     binary = archive.read('emery/pebble-app.bin')
+    # SDK PebbleProcessInfo and app pbpack layouts. A Store icon does not
+    # set the native header's resource ID (DEFAULT_MENU_ICON is zero).
+    assert binary[:8] == b'PBLAPP\0\0'
+    icon_id, = unpack_from('<I', binary, 88)
+    pack = archive.read('emery/app_resources.pbpack')
+    count, pack_crc, _ = unpack_from('<III', pack)
+    assert 0 < icon_id <= count <= 256, 'No native menu icon in the Emery app header/resource pack'
+    emery = json.loads(archive.read('emery/manifest.json'))
+    assert unpack_from('<II', binary, 120) == (pack_crc, emery['resources']['timestamp'])
+    entry_id, offset, size, _ = unpack_from('<IIII', pack, 12 + (icon_id - 1) * 16)
+    start = 12 + 256 * 16 + offset
+    icon = pack[start:start + size]
+    assert entry_id == icon_id and len(icon) == size
+    png = b'\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR'
+    assert icon.startswith(png) and unpack_from('>II', icon, 16) == (25, 25)
+    # The SDK generates appinfo from the same manifest that sets the header.
+    menu = [r for r in info['resources']['media'] if r.get('menuIcon')]
+    assert len(menu) == 1 and menu[0]['type'] == 'bitmap'
+    source_icon = (Path('resources') / menu[0]['file']).read_bytes()
+    assert source_icon.startswith(png) and unpack_from('>II', source_icon, 16) == (25, 25)
+    assert info['versionLabel'] == '0.8.6', f"Expected 0.8.6 PBW, got {info['versionLabel']}"
     assert all(t in binary for t in (b'Refreshing...', b'Checking access...'))
     assert all(text in binary for text in [b'approve',b'cancel',b'Compare code',b'Back: cancel',b'approveCart',b'Add, return and undo',b'Select: approve',b'Adding...',b'Undoing...',b'Verify cart'])
     assert all(text in binary for text in [b'launch',b'Update sign-in?',b'No saved login',b'Saved login invalid',b'Storage unavailable'])
@@ -82,7 +103,8 @@ with ZipFile(pbw) as archive:
     keys = 'Op Seq Token State Store Group Title Qty Progress Hint Buzz Undo Action Rows Ref Notice'.split()
     assert info['messageKeys'] == info['appKeys'] == {key: i for i, key in enumerate(keys, 10000)}
     assert all(text in binary for text in [b'Queue stopped',b'Finishing...',b'Adding %s',b'Select to add'])
-    assert json.loads(archive.read('emery/manifest.json'))['application']['size'] > 0
+    assert emery['application']['size'] == len(binary)
+    assert emery['resources']['size'] == len(pack)
     assert archive.read(info['configPage']) == Path('settings.html').read_bytes()
     assert archive.read('pebble-js-app.js') == Path('build/pebble-js-app.js').read_bytes()
-print('PBW metadata, settings, JS and Emery binary checked')
+print(f'PBW metadata, settings, JS and Emery binary checked; native menu icon ID {icon_id}, 25×25 PNG, {size} bytes')

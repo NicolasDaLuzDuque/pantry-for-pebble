@@ -521,7 +521,7 @@ static void receive(DictionaryIterator *it, void *ctx) {
     if (open_trip && !strcmp(ui.request,"sync")) return;
     if (remembered) {
       bool item=!strcmp(state,"item"), done=!strcmp(state,"done");
-      if ((!saving && launch_sent!=seq) || !ttl || ttl>600 || !*field(it,MESSAGE_KEY_Store) ||
+      if ((!saving && launch_sent!=seq) || !ttl || ttl>ACCESS_MAX_SECONDS || !*field(it,MESSAGE_KEY_Store) ||
           !*field(it,MESSAGE_KEY_Progress) || !exact_fields(it,item ? 11 : 7) ||
           (item ? !dict_find(it,MESSAGE_KEY_Action) || !dict_find(it,MESSAGE_KEY_Qty) :
            ((!done && strcmp(state,"clear")) || dict_find(it,MESSAGE_KEY_Action) ||
@@ -553,7 +553,7 @@ static void receive(DictionaryIterator *it, void *ctx) {
     if (!strcmp(state,"offline") || !strcmp(state,"timeout") || !strcmp(state,"unknown")) {
       stop(state); return;
     }
-    if (!ttl || ttl>600 || dict_find(it,MESSAGE_KEY_Undo) || dict_find(it,MESSAGE_KEY_Buzz) ||
+    if (!ttl || ttl>ACCESS_MAX_SECONDS || dict_find(it,MESSAGE_KEY_Undo) || dict_find(it,MESSAGE_KEY_Buzz) ||
         dict_find(it,MESSAGE_KEY_Ref) ||
         (edit ? strcmp(field(it,MESSAGE_KEY_Notice),"reconciled")!=0 :
           (dict_find(it,MESSAGE_KEY_Hint) || dict_find(it,MESSAGE_KEY_Action) || dict_find(it,MESSAGE_KEY_Notice))) ||
@@ -570,7 +570,7 @@ static void receive(DictionaryIterator *it, void *ctx) {
     if (writing() && !strcmp(tag,"unsent")) note="Changed: not sent";
     if (writing() && !strcmp(tag,"skipped")) note="Not sent";
     if ((writing() || sync) && !strcmp(tag,"reconciled")) note="Cart rechecked";
-    if (!note || !edit || !ttl || ttl>600 || dict_find(it,MESSAGE_KEY_Undo) ||
+    if (!note || !edit || !ttl || ttl>ACCESS_MAX_SECONDS || dict_find(it,MESSAGE_KEY_Undo) ||
         dict_find(it,MESSAGE_KEY_Buzz) || dict_find(it,MESSAGE_KEY_Ref) ||
         (ui.token[0] && !strcmp(ui.token,field(it,MESSAGE_KEY_Action)))) { stop("invalid"); return; }
   }
