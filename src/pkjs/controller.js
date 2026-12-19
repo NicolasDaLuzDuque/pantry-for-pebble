@@ -1,14 +1,16 @@
 "use strict";
 var transport = require('./transport');
 var client = require('./client');
-// Live pilot: expose opt-in only. Ordinary sign-in never saves.
+// Old setup messages and legacy upgrades do not imply phone save consent.
 var SAVED_SIGN_IN = true;
+var SAVE_CONSENT = 'phone-v1';
 // Match ACCESS_MAX_SECONDS on the watch. Setup and storage intents use
 // separate, short deadlines and never inherit the access window.
 var ACCESS_MAX_MS = 4 * 60 * 60 * 1000;
+var SETUP_MAX_MS = 120000;
 module.exports = function controller(env, notify) {
   var prefs = SAVED_SIGN_IN ? require('./remember')(env) : null;
-  var draft, draftTimer, expectedUser, removal, auto, boundRecord;
+  var expectedUser, removal, auto, boundRecord, saving, receipt;
   function retireRemoval() {
     if (removal) env.clearTimeout(removal.timer);
     removal = null;
@@ -26,18 +28,9 @@ module.exports = function controller(env, notify) {
       return 'forget:'+intent.token;
     } catch (ignore) { return 'blocked'; }
   }
-  function discard() {
-    if (draftTimer !== undefined) env.clearTimeout(draftTimer);
-    draft = draftTimer = undefined;
-  }
-  function stageSave(msg) {
-    // A settings page retained from a view-only release cannot opt in to
-    // shopping. Bind both its staged and final messages to that disclosure.
-    draft = {ticket:msg.ticket,label:msg.label,base:msg.base,login:msg.login,pass:msg.pass,
-      shopping:msg.remember === 'shop-v2',since:now()};
-    var armed = draftTimer = env.setTimeout(function(){ if (armed === draftTimer) discard(); },120000);
-  }
-  var deadline, overrun, editing, reopening, port, gate, sessionEvent, reader, expiry, setupStarted;
+
+  var deadline, overrun, editing, reopening, port, gate, sessionEvent, reader, expiry;
+  var setupStarted, setupSeen, setupInvalid;
   // The access clock outlives a failed transport or an undelivered page.
   // It carries no authority: a retry must build a new validated reader.
   var accessUntil, accessSeen, accessEstablished, accessInvalid, accessRestartAt;
@@ -56,11 +49,19 @@ module.exports = function controller(env, notify) {
     return accessUntil-time;
   }
   function remainingMs() { return accessRemaining(now()); }
-  function expired() {
+  function setupRemaining(time) {
+    var left = setupStarted+SETUP_MAX_MS-time;
+    if (setupInvalid || !(time >= setupSeen && left > 0)) {
+      setupInvalid = true;
+      return 0;
+    }
+    setupSeen = time;
+    return left;
+  }
+  function expired(time) {
     if (expiry === undefined) return false;
-    if (setupStarted === undefined) return !remainingMs();
-    var age = now()-setupStarted;
-    return age < 0 || age >= 120000;
+    if (time === undefined) time = now();
+    return !(setupStarted === undefined ? accessRemaining(time) : setupRemaining(time));
   }
   // Keep the restart floor even if a fresh negotiation is denied. A new
   // connection or saved launch must not re-arm before the old cutoff.
@@ -71,24 +72,26 @@ module.exports = function controller(env, notify) {
     if (expiry !== undefined) env.clearTimeout(expiry);
     var armed = expiry = env.setTimeout(function() {
       if (expiry !== armed) return;
-      reset();
+      if (saving) return saveFailed('expired');
+      reset(false,'expired');
       notify({State:'expired'});
     }, ms);
   }
-  function startAccess(since, established) {
+  function startAccess(since, established, elapsed) {
     setupStarted = undefined;
     accessUntil = since+ACCESS_MAX_MS;
-    accessSeen = since;
+    accessSeen = since+(elapsed || 0);
     accessEstablished = established;
     accessInvalid = false;
-    arm(ACCESS_MAX_MS);
+    arm(ACCESS_MAX_MS-(elapsed || 0));
   }
   // Check again after every await: app timers can be suspended with the phone.
   function ended() {
+    if (saving) return saving.check();
     if (expired()) return 'expired';
     if ((auto && auto.raw !== prefs.snapshot()) || (boundRecord && boundRecord !== prefs.snapshot())) return 'replaced';
   }
-  function bound(active) {
+  function bound(active, identity) {
     function guard(fn) {
       return function(){
         var args = Array.prototype.slice.call(arguments), done = args.pop();
@@ -104,7 +107,7 @@ module.exports = function controller(env, notify) {
           if (!error && args[0] === '/ocs/v2.php/cloud/user') {
             // Validate the canonical account before the first trip request.
             if (expectedUser && (!data || data.id !== expectedUser)) return done('auth');
-            if (draft && data) draft.uid = data.id;
+            if (identity && data) identity(data.id);
           }
           // Let the reader validate denial and membership first, even if a
           // timer was suspended. Every next request is separately guarded.
@@ -143,13 +146,83 @@ module.exports = function controller(env, notify) {
     editing = reopening = false;
     boundRecord = auto = reader = port = sessionEvent = expectedUser = null;
   }
-  function reset(keepClock) {
+  function reset(keepClock, reason) {
     var pending = gate && gate.pending;
     retireRemoval();
-    discard();
+    if (saving) {
+      if (saving.timer !== undefined) env.clearTimeout(saving.timer);
+      saving.result.state = reason || 'cancelled';
+      saving.input = saving = null;
+    }
     endAccess(keepClock);
     gate = null;
-    if (pending) pending('blocked');
+    if (pending) pending(reason === 'expired' ? 'expired' : 'blocked');
+  }
+  function saveFailed(state) {
+    var event = gate.event;
+    reset(false,state);
+    notify({State:'saveFailed',Hint:state,Token:event});
+  }
+  function saveStatus(msg) {
+    if (!receipt || !exact(msg,'label op ticket') || msg.ticket !== receipt.ticket || msg.label !== receipt.label)
+      return 'save:unknown';
+    var time = now();
+    if (saving) {
+      var denial = saving.check(time);
+      if (!denial) return 'save:pending';
+      saveFailed(denial);
+    }
+    if (!(time >= receipt.seen && time < receipt.until)) { receipt = null; return 'save:unknown'; }
+    receipt.seen = time;
+    return 'save:'+receipt.state;
+  }
+  function startSave(msg, reply, since) {
+    var active = port;
+    gate.phase = 'saving';
+    // The attempt owns its outcome independently of the status lookup.
+    var result = receipt = {ticket:gate.ticket,label:gate.label,state:'pending',seen:since,until:since+120000};
+    var intent = saving = {input:{base:msg.base,login:msg.login,pass:msg.pass},check:current,result:result};
+    function current(time) {
+      if (saving !== intent) return 'cancelled';
+      if (time === undefined) time = now();
+      if (!(time >= result.seen && time < result.until) || expired(time) || !canStartAccess(time)) return 'expired';
+      result.seen = time;
+      if (time-since >= 18000) return 'timeout';
+    }
+    if (!active.authorize(msg)) { saveFailed('blocked'); return reply('acceptedSave'); }
+    var uid, validating = require('./editor')(bound(active,function(value){uid = value;}),
+      function(){return challenge(null,null).event;},nextToken);
+    intent.timer = env.setTimeout(function(){if (saving === intent) saveFailed(expired()?'expired':'timeout');},18000);
+    // Delivery of this reply is not confirmation. Never resend credentials.
+    reply('acceptedSave');
+    var stop = current();
+    if (stop) { if (saving === intent) saveFailed(stop); return; }
+    validating.run('sync',function(page){
+      if (saving !== intent) return;
+      var stop = current();
+      if (stop) return saveFailed(stop);
+      if (!page.Title || page.Hint !== 'EDIT' || !uid) return saveFailed(page.Title?'invalid':page.State);
+      var outcome = prefs.saveShopping(intent.input,uid,current);
+      if (saving !== intent) return;
+      if (outcome.state !== 'saved') return saveFailed(outcome.state);
+      // A slow synchronous bridge can confirm the write after expiry.
+      // Report the record accurately without granting an expired session.
+      if (current()) return saveFailed('savedInactive');
+      validating.interrupt();
+      env.clearTimeout(intent.timer);
+      saving = intent.input = null;
+      result.state = 'saved';
+      editing = true;
+      expectedUser = uid;
+      boundRecord = outcome.raw;
+      sessionEvent = gate.event;
+      gate = null;
+      reader = validating;
+      // No action has been delivered. Sync revalidates the trip pinned
+      // by this snapshot and the exact saved login before showing one.
+      startAccess(since,true,result.seen-since);
+      notify({State:'linked',Token:sessionEvent});
+    });
   }
   function disconnect() {
     if (accessUntil !== undefined) remainingMs();
@@ -193,7 +266,8 @@ module.exports = function controller(env, notify) {
       var status = expired() ? 'none' : gate || (auto && auto.opening) ? 'pending' : reader ? 'temporary' : 'none';
       return reply(prefs && status !== 'pending' ? status+':'+prefs.read().state : status);
     }
-    if (expired()) reset();
+    if (msg && msg.op === 'saveStatus') return reply(saveStatus(msg));
+    if (expired()) { if (saving) saveFailed('expired'); else reset(false,'expired'); }
     if (exact(msg,'op') && msg.op === 'disconnect') {
       disconnect(); notify({State:'setup'}); return reply('disconnected');
     }
@@ -210,35 +284,31 @@ module.exports = function controller(env, notify) {
       var result = prefs.remove(intent.raw);
       if (result === 'blocked') return reply(result);
       disconnect();
+      receipt = null;
       notify({State:'setup'});
       return reply(result);
     }
-    if (prefs && draft && exact(msg,'label op ticket') && msg.ticket === draft.ticket && msg.label === draft.label) {
-      if (msg.op === 'discard') { discard(); return reply('discarded'); }
-      if (msg.op === (draft.shopping ? 'saveShop' : 'remember')) {
-        var age = now()-draft.since;
-        if (!(age >= 0 && age < 120000)) { discard(); return reply('blocked'); }
-        if (!draft.validated || deadline !== undefined) return reply('notReady');
-        var candidate = draft;
-        discard();
-        var outcome = prefs.save(candidate);
-        if (outcome.state === 'saved') { expectedUser = candidate.uid; boundRecord = outcome.raw; }
-        return reply(outcome.state);
-      }
-    }
+
     if (msg.op === 'abandon' && exact(msg,'op ticket') && gate && gate.ticket === msg.ticket) {
       reset(); notify({State:'setup'}); return reply('disconnected');
     }
     // A previous 'none' is not permission to replace a newer setup or trip.
     var saved = !!prefs && msg.saved === true && msg.idle === true &&
       (exact(msg,'base idle op saved ticket') || (exact(msg,'base edit idle op saved ticket') && msg.edit === 'cart-v2'));
-    var idle = saved || (exact(msg,'base edit idle op ticket') && msg.idle === true);
+    var phoneSave = msg.save === SAVE_CONSENT && msg.idle === true && msg.edit === 'cart-v2' &&
+      exact(msg,'base edit idle op save ticket');
+    var idle = phoneSave || saved || (exact(msg,'base edit idle op ticket') && msg.idle === true);
     var cart = (idle || exact(msg,'base edit op ticket')) && msg.edit === 'cart-v2';
     if (msg.op === 'verify' && (exact(msg,'base op ticket') || cart || saved)) {
+      var started = now();
       // Legacy forms may supersede an unfinished setup, never a live grant.
       if (auto && auto.opening) return reply('pending');
       if (reader) return reply('temporary');
-      if (idle && gate) return reply('pending');
+      if (gate && (idle || gate.phoneSave)) return reply('pending');
+      if (phoneSave) {
+        var storage = prefs ? prefs.read().state : 'unavailable';
+        if (storage !== 'empty') return reply(storage === 'unavailable' ? 'noStorage' : 'replaced');
+      }
       var selected = saved ? prefs.read().record : null;
       if (saved && (!selected || msg.base !== selected.base)) return reply('blocked');
       if (used.length >= 128 || used.indexOf(msg.ticket) >= 0) return reply('blocked');
@@ -250,39 +320,49 @@ module.exports = function controller(env, notify) {
       try { gate = challenge(msg.base,msg.ticket); } catch (ignore) { return reply('blocked'); }
       gate.edit = cart;
       gate.saved = selected;
+      gate.phoneSave = phoneSave;
+      var preflight = gate;
+      // Check address starts one deadline. No later phase can renew it.
+      setupStarted = setupSeen = started;
+      setupInvalid = false;
+      var left = setupRemaining(now());
+      if (!left) { reset(); return reply('expired'); }
       port = transport(env,gate.base,gate.edit);
       gate.pending = reply;
+      arm(left);
       return port.open(function(state) {
+        if (gate !== preflight) return;
         gate.pending = null;
+        if (expired()) state = 'expired';
         if (state !== 'verified') { reset(); return reply(state); }
         gate.phase = 'confirm';
-        setupStarted = now();
-        arm(120000);
         notify({State:gate.edit?'confirmCart':'confirm',Hint:gate.label,Token:gate.event});
-        reply((gate.edit?'verifiedEdit:':'verified:')+gate.label);
+        reply((gate.phoneSave?'verifiedSave:':gate.edit?'verifiedEdit:':'verified:')+gate.label);
       });
     }
     if (!gate || gate.ticket !== msg.ticket || gate.label !== msg.label || gate.base !== msg.base)
       return reply('blocked');
-    var fields = (gate.edit ? 'base edit' : 'base') + ' label op' + (gate.saved ? ' saved' : '') + ' ticket';
+    var fields = (gate.edit ? 'base edit' : 'base') + ' label op' + (gate.saved ? ' saved' : gate.phoneSave ? ' save' : '') + ' ticket';
     if (msg.op === 'proceed' && exact(msg,fields) && (!gate.saved || msg.saved === true) &&
-        (!gate.edit || msg.edit === 'cart-v2')) {
+        (!gate.edit || msg.edit === 'cart-v2') && (!gate.phoneSave || msg.save === SAVE_CONSENT)) {
       if (gate.phase === 'confirm') return reply('waiting');
       if (gate.phase !== 'approved') return reply('blocked');
       gate.phase = 'allowed';
-      return reply(gate.edit?'allowedEdit':'allowed');
+      return reply(gate.phoneSave?'allowedSave':gate.edit?'allowedEdit':'allowed');
     }
-    var optIn = prefs && !gate.saved && gate.edit && (msg.remember === true || msg.remember === 'shop-v2') &&
-      exact(msg,'base consent editConsent label login op pass remember returns ticket');
-    var handoff = gate.saved ? msg.op === 'restore' && exact(msg,gate.edit ?
+    var handoff = gate.phoneSave ? msg.op === 'connectSave' && msg.save === SAVE_CONSENT &&
+      exact(msg,'base consent editConsent label login op pass returns save ticket') : gate.saved ? msg.op === 'restore' && exact(msg,gate.edit ?
       'base consent editConsent label op returns ticket' : 'base consent label op ticket') :
-      msg.op === 'connect' && (optIn || exact(msg,gate.edit ? 'base consent editConsent label login op pass returns ticket' :
-        'base consent label login op pass ticket'));
+      msg.op === 'connect' && exact(msg,gate.edit ? 'base consent editConsent label login op pass returns ticket' :
+        'base consent label login op pass ticket');
     if (handoff && gate.phase === 'allowed' && msg.consent === true &&
         (!gate.edit || (msg.editConsent === true && msg.returns === true))) {
       var since = now();
+      if (expired(since)) { reset(false,'expired'); notify({State:'expired'}); return reply('blocked'); }
       accessRemaining(since);
       if (!canStartAccess(since)) { reset(); notify({State:'expired'}); return reply('blocked'); }
+      retireRemoval();
+      if (gate.phoneSave) return startSave(msg,reply,since);
       var input = msg;
       if (gate.saved) {
         // Never attach credentials to the original bridge object. Re-read
@@ -296,9 +376,8 @@ module.exports = function controller(env, notify) {
         input = {base:stored.base,login:stored.login,pass:stored.pass,consent:true,
           editConsent:gate.edit,returns:gate.edit};
       }
-      if ((optIn && prefs.read().state !== 'empty') || !port.authorize(input)) { reset(); notify({State:'setup'}); return reply('blocked'); }
-      retireRemoval();
-      if (optIn) stageSave(msg);
+      if (!port.authorize(input)) { reset(); notify({State:'setup'}); return reply('blocked'); }
+      if (expired()) { reset(false,'expired'); notify({State:'expired'}); return reply('blocked'); }
       // Back may be in transit when the phone finishes connecting. Retain
       // only this event identifier, not the preflight or submitted fields.
       editing = gate.edit;
@@ -365,7 +444,7 @@ module.exports = function controller(env, notify) {
          'list','review','prev','next'].indexOf(op) < 0) return reply({State:'stale'});
     if (op === 'launch') {
       if (token !== undefined || ref !== undefined) return reply({State:'stale'});
-      if (expired()) reset();
+      if (expired()) { if (saving) saveFailed('expired'); else reset(false,'expired'); }
       if (gate) return reply({State:'busy'});
       if (auto && auto.opening && !auto.promoting) {
         // A retransmission already has a reply pending. A reopened watch
@@ -378,7 +457,6 @@ module.exports = function controller(env, notify) {
       if (reader && !auto && (!expectedUser || (boundRecord && !editing))) {
         // Never substitute a different saved login. Revalidate a live
         // shopping session on its own transport, scope and original clock.
-        discard();
         stopDeadline();
         if (editing) {
           if (!port.interrupt()) { reset(); return reply({State:'blocked'}); }
@@ -398,7 +476,7 @@ module.exports = function controller(env, notify) {
       return launch(reply,null,seq);
     }
     if (op === 'disconnect') disconnect();
-    if (expired()) { reset(); return reply({State:'expired'}); }
+    if (expired()) { if (saving) saveFailed('expired'); else reset(false,'expired'); return reply({State:'expired'}); }
     if (op === 'cancel') {
       if (!token || token !== (gate ? gate.event : sessionEvent)) return reply({State:'stale'});
       if (gate) reset();
@@ -428,7 +506,6 @@ module.exports = function controller(env, notify) {
     // Supersede even an in-flight precheck before starting a fresh read.
     var lost = editing && op === 'sync' && token === 'recover';
     if (lost) {
-      discard();
       stopDeadline();
       var malformed = reader.interrupt(ref);
       if (!port.interrupt()) { reset(); return reply({State:'blocked'}); }
@@ -437,7 +514,6 @@ module.exports = function controller(env, notify) {
     var editRequest = editing && (op === 'check' || op === 'undo' || op === 'return');
     var submitted = false, recovering = false;
     function transient(state) {
-      discard();
       stopDeadline();
       if (expired()) return deliver({State:'expired'});
       var invalid = reader.interrupt(null,editRequest && !submitted);
@@ -469,12 +545,6 @@ module.exports = function controller(env, notify) {
     if (op === 'sync' || editRequest) budget(editRequest);
     if (!editing && (op === 'check' || op === 'undo' || op === 'return')) return reply({State:'stale'});
     function deliver(page) {
-      // Validation requires the full, authenticated, scoped edit snapshot.
-      // Only a separate deliberate phone action can commit the draft.
-      if (draft) {
-        if (op === 'sync' && page.Title && page.Hint === 'EDIT' && draft.uid) draft.validated = true;
-        else discard();
-      }
       if (reopening) {
         reopening = false;
         if (!page.Title || page.Hint !== 'EDIT') { reset(); return reply(page); }

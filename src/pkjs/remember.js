@@ -31,10 +31,19 @@ module.exports = function preferences(env) {
     }
     return {state:'invalid'};
   }
-  function save(draft) {
-    var raw = encode(draft,draft.uid,draft.shopping === true);
-    if (!raw || raw.length > 3072 || read().state !== 'empty') return {state:'blocked'};
-    return write(raw) ? {state:'saved',raw:raw} : {state:'saveUnknown'};
+  function saveShopping(input, uid, stillAllowed) {
+    var raw = encode(input,uid,true), storage, current;
+    if (!raw || raw.length > 3072) return {state:'invalid'};
+    try { storage = store(); current = storage.getItem(key); }
+    catch (ignore) { return {state:'noStorage'}; }
+    if (current !== null) return {state:typeof current === 'string' ? 'replaced' : 'noStorage'};
+    var denial = stillAllowed();
+    if (denial) return {state:denial};
+    try {
+      storage.setItem(key,raw);
+      if (storage.getItem(key) === raw) return {state:'saved',raw:raw};
+    } catch (ignore) {}
+    return {state:'saveUnknown'};
   }
   function write(raw) {
     try {
@@ -67,5 +76,5 @@ module.exports = function preferences(env) {
     } catch (ignore) {}
     return 'forgetUnknown';
   }
-  return {read:read,save:save,rememberShopping:rememberShopping,snapshot:snapshot,remove:remove};
+  return {read:read,saveShopping:saveShopping,rememberShopping:rememberShopping,snapshot:snapshot,remove:remove};
 };

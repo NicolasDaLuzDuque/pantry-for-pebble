@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-S6yfiWVkzixmHQLTPbMlcPujdaX6Y9MAV4iQBJw2nD8='; style-src 'sha256-1o5/WQEo6LWInhxrkApfwfgisuIDChHjjULHAhGintQ='; base-uri 'none'; form-action 'none'; frame-src 'none'; connect-src 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-5ZFY8K+Kdhz0dwI6vSrG6Wj5XVx9y8be2xfntuzZ5Fg='; style-src 'sha256-1o5/WQEo6LWInhxrkApfwfgisuIDChHjjULHAhGintQ='; base-uri 'none'; form-action 'none'; frame-src 'none'; connect-src 'none'">
 <title>Pantry · Connect Nextcloud</title>
 <style>
 :root {
@@ -88,7 +88,6 @@ fieldset { min-width:0; border:0; padding:0; margin:0; }
 <div id="savedOptions" hidden>
 <p class="scope">Open Pantry on your watch to shop without typing. For an older saved login, follow the watch prompt to update it. To sign in here instead, enter the exact saved address and approve a fresh code within 2 minutes.</p>
 <button id="shop" disabled>Use saved sign-in</button>
-<p class="hint">Or sign in separately below. This won’t change your saved sign-in.</p>
 </div>
 <p class="scope">Have your app password ready. You have 2 minutes to sign in from the moment you tap <strong>Check address</strong>.</p>
 <button id="verify" disabled>Check address</button>
@@ -109,9 +108,9 @@ fieldset { min-width:0; border:0; padding:0; margin:0; }
 <label for="pass">App password</label>
 <input id="pass" type="password" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="256">
 <p class="scope">By signing in, you let Pantry read your account ID and trip and let your watch add items, return selected cart items and undo your last addition.</p>
-<button id="connect">Sign in</button>
-<p class="safety" id="privacy" hidden>Remember sign-in is optional. Use it only with a limited account and a dedicated, revocable app password. Pebble’s app-private preferences are readable, not a vault. A backup or transfer can restore the password. An update with the same UUID can read it. Install only trusted updates.</p>
-<button class="secondary" id="optIn" hidden disabled>Sign in, then ask to remember</button>
+<p class="safety" id="privacy">This saves your address, account and dedicated, revocable app password in the official Pebble app’s private phone preferences in plain text, not a vault. Backups can copy it; updates with the same app ID can read it. Install only trusted updates. Use Forget to remove it from this phone.</p>
+<p class="scope">Start an eligible solo trip in Nextcloud first. Future solo trips open ready to shop: anyone using this watch can add, return or undo. Signing in never changes the cart.</p>
+<button id="connect">Sign in and save</button>
 </fieldset>
 </section>
 <section hidden id="returning">
@@ -122,11 +121,7 @@ fieldset { min-width:0; border:0; padding:0; margin:0; }
 <section hidden id="finish">
 <p id="temporary" class="scope">Access lasts up to 4 hours. A restart or update can end it sooner. Sign-in isn’t saved. Revoke the app password in Nextcloud when you’re done.</p>
 </section>
-<section hidden id="saving">
-<p class="scope">Wait for a solo trip on your watch. You can shop either way. Remember sign-in saves the address, username, account ID and app password in readable phone preferences. Future solo trips open ready to shop: anyone using this watch can add items, return selected cart items and undo the last watch addition. Opening Pantry never changes the cart. Forget the login to stop automatic access.</p>
-<button id="save" disabled>Remember sign-in</button>
-<button id="skip" class="secondary" disabled>Keep temporary</button>
-</section>
+
 <section hidden id="forgetting">
 <p class="scope">Forget ends access and removes the saved sign-in from Pebble. It won’t erase backups, revoke your password or stop a change already sent. In Nextcloud, use Settings → Security to revoke the app password.</p>
 <button id="confirmForget" disabled>Forget and disconnect</button>
@@ -170,12 +165,12 @@ function stage(id,step,title) {
 if (!safe()) { message('Open Pantry settings in the Pebble app.'); return; }
 var ready = false, authorized = false, bound, ticket, label, expires, timer, generation = 0;
 var away = false, probing = false, handoff;
-var stored, offer, localWait, mode;
+var stored, offer, localWait, mode, saving;
+var saveConsent = 'phone-v1';
 function usable() { return ready && !away && safe() && document.visibilityState !== 'hidden'; }
 function cancelLocal() {
   var old = offer;
   offer = localWait = undefined;
-  node('saving').hidden = node('save').disabled = node('skip').disabled = true;
   node('forgetting').hidden = node('confirmForget').disabled = node('keep').disabled = true;
   node('forget').hidden = node('forget').disabled = node('retained').hidden = true;
   if (!old || !safe()) return;
@@ -203,36 +198,59 @@ function receipt(text) {
   node('temporary').hidden = true;
   message(text);
 }
-function askSave(intent) {
-  offer = intent;
-  var active = generation;
-  node('check').disabled = node('check').hidden = node('temporary').hidden = true;
-  node('saving').hidden = node('save').disabled = node('skip').disabled = false;
-  timer = setTimeout(function(){ if (active === generation) receipt('Save request expired. Check session.'); },120000);
-}
-node('skip').onclick = function(){
-  if (offer && usable() && !node('skip').disabled) receipt('No save requested. Check your watch for the result.');
-};
-node('save').onclick = function(){
-  if (!offer || !usable() || node('save').disabled) return;
-  var pending = offer;
-  offer = undefined;
+function saveResult(code) {
+  if (code === 'save:saved' || code === 'save:savedInactive') {
+    stored = 'saved';
+    return receipt(code === 'save:savedInactive' ? 'Sign-in saved, but setup expired. Reopen Pantry on your watch.' :
+      'Sign-in saved. Check your watch. Access lasts up to 4 hours per session.');
+  }
+  if (code === 'save:saveUnknown' || code === 'save:unknown' || code === 'save:replaced' || code === 'save:noStorage') {
+    stored = null;
+    return receipt(code === 'save:replaced' ? 'The saved sign-in changed. This request did not replace it. Check session.' :
+      code === 'save:noStorage' ? 'Phone storage was unavailable. No sign-in was saved by this request. Check session.' :
+      'Couldn’t confirm saving. Check session for a saved sign-in, or revoke the app password in Nextcloud if unsure.');
+  }
+  var why = {none:'Start a solo trip in Nextcloud and try again.',solo:'This trip isn’t eligible for solo shopping.',
+    cancelled:'Setup was cancelled.',closed:'The trip closed during setup.',auth:errors.auth,expired:errors.expired,
+    offline:errors.offline,timeout:errors.timeout,invalid:'Nextcloud did not return a valid trip.'};
   lock();
-  stage('',0,'Saving…');
-  message('');
-  local({op:'saveShop',ticket:pending.ticket,label:pending.label},function(code){
-    if (code === 'notReady') {
-      stage('finish',0,'Waiting for trip');
-      askSave(pending);
-      return message('Wait for a solo trip. Use Back → Refresh on the watch if needed, then choose again.');
-    }
-    if (code === 'saved') {
-      stored = 'saved';
-      return receipt('Sign-in saved. Future solo trips open ready to shop. Access lasts up to 4 hours per session.');
-    }
-    receipt('Couldn’t confirm saving. Check session. Revoke the app password in Nextcloud if unsure.');
-  });
-};
+  start('Sign-in was not saved. '+(why[code.slice(5)] || 'Check the address and try again.'));
+}
+function pollSave() {
+  if (!saving || !usable()) return;
+  var intent = saving, age = Date.now()-intent.since;
+  if (!(age >= 0 && age < 25000) || intent.tries >= 25) return saveResult('save:unknown');
+  clearTimeout(timer);
+  intent.tries++;
+  var attempt = ++intent.poll;
+  function retry() {
+    if (saving !== intent || attempt !== intent.poll) return;
+    clearTimeout(timer);
+    timer = setTimeout(pollSave,1000);
+  }
+  // Only read-only status calls can repeat. Allow a slow bridge reply,
+  // but do not let an earlier poll settle a new page or setup.
+  timer = setTimeout(pollSave,Math.min(5000,25000-age));
+  try { Pebble.sendMessage('pkjs',intent.request).then(function(code){
+    var age = Date.now()-intent.since;
+    if (saving !== intent || attempt !== intent.poll || !usable() || !(age >= 0 && age < 25000)) return;
+    if (typeof code === 'string' && /^save:(saved|savedInactive|saveUnknown|replaced|noStorage|none|solo|cancelled|closed|auth|expired|offline|timeout|invalid|blocked)$/.test(code))
+      return saveResult(code);
+    retry();
+  },retry); } catch (ignore) { retry(); }
+}
+function submitSave(msg) {
+  var req = {op:'saveStatus',ticket:ticket,label:label};
+  lock();
+  node('base').value = '';
+  stage('',0,'Signing in and saving…');
+  message('Checking your account and trip. No cart items will change.');
+  saving = {request:req,since:Date.now(),poll:0,tries:0};
+  // Send once and keep only the non-secret status correlation. A rejected
+  // or dropped handoff response does not tell us whether saving happened.
+  try { Pebble.sendMessage('pkjs',msg).then(function(){},function(){}); } catch (ignore) {}
+  timer = setTimeout(pollSave,0);
+}
 function newTicket() {
   var bytes = new Uint8Array(16), id = '';
   try { crypto.getRandomValues(bytes); } catch (ignore) { return null; }
@@ -284,8 +302,7 @@ function clearFields() {
 function lock() {
   generation++;
   cancelLocal();
-  node('privacy').hidden = node('optIn').hidden = node('optIn').disabled = true;
-  mode = undefined;
+  saving = mode = undefined;
   node('temporary').hidden = stored !== 'empty' && !!stored;
   node('savedOptions').hidden = node('shop').disabled = true;
   node('returning').hidden = node('restore').disabled = true;
@@ -310,7 +327,7 @@ function abandon() {
 }
 function start(text) {
   stage('server',1,'Connect Nextcloud');
-  node('verify').disabled = !ready;
+  node('verify').disabled = !ready || !!(stored && stored !== 'empty');
   node('savedOptions').hidden = node('shop').disabled = stored !== 'saved';
   message(text);
 }
@@ -319,14 +336,15 @@ function availability(code) {
   stored = parts && parts[2];
   if (parts) code = parts[1];
   lock();
-  if (code === 'none' && stored === 'saved') return start('Sign-in saved. You’re not signed in. Open Pantry on your watch to shop.');
-  if (code === 'none' && stored === 'invalid') return start('Saved sign-in invalid. Forget it or sign in temporarily.');
-  if (code === 'none' && stored === 'unavailable') return start('Saved sign-in unavailable. You can still sign in temporarily.');
-  if (code === 'none') return start('No temporary session on this phone. Sign in here to start one.');
+  if (code === 'none' && stored === 'saved') return start('A saved sign-in is on this phone. You’re not signed in. Open Pantry on your watch to shop.');
+  if (code === 'none' && stored === 'invalid') return start('Saved sign-in invalid. Forget it before setting up a new login.');
+  if (code === 'none' && stored === 'unavailable') return start('Phone storage is unavailable. Use the official Pebble app and check again.');
+  if (code === 'none') return start('No sign-in on this phone. Check the address to start setup.');
   node('base').value = '';
   if (code === 'temporary') {
-    stage('finish',0,'Temporary session');
-    message('This phone had a session at the last check. Use Back → Refresh on your watch to check access. To switch accounts, disconnect first.');
+    stage('finish',0,stored === 'saved' ? 'Phone session' : 'Temporary session');
+    message((stored === 'saved' ? 'A saved sign-in is on this phone. ' : 'This phone had a session at the last check. ')+
+      'Use Back → Refresh on your watch to check access. To switch accounts, disconnect first.');
   } else if (code === 'pending') {
     node('temporary').hidden = true;
     stage('finish',0,'Setup in progress');
@@ -379,6 +397,7 @@ function current() {
 lock();
 window.addEventListener('pagehide',function(){
   away = true;
+  if (saving) { clearTimeout(timer); saving.poll++; return; }
   // Only an explicit, confirmed disconnect resolves a lost handoff.
   if (handoff) failure(handoff);
   else abandon();
@@ -386,10 +405,16 @@ window.addEventListener('pagehide',function(){
 window.addEventListener('pageshow',function(){
   if (away && !handoff) node('check').disabled = false;
   away = false;
+  if (saving) return pollSave();
   checkSession();
 });
 if (document.addEventListener) document.addEventListener('visibilitychange',function(){
+  if (saving) {
+    if (document.visibilityState !== 'hidden') return pollSave();
+    clearTimeout(timer); saving.poll++; return;
+  }
   if (document.visibilityState !== 'hidden') return checkSession();
+  if (authorized) { abandon(); return start('Setup paused. Check the address again to get a new code.'); }
   // Drop observations and local offers, not an active watch approval.
   if (probing || localWait || offer) {
     lock();
@@ -397,10 +422,11 @@ if (document.addEventListener) document.addEventListener('visibilitychange',func
   }
 });
 node('proceed').onclick = function(){
-  if (node('proceed').disabled || !current()) return;
+  if (node('proceed').disabled || !usable() || !current()) return;
   node('proceed').disabled = true;
   var msg = {op:'proceed',base:bound,ticket:ticket,label:label};
   if (mode) msg.saved = true;
+  else msg.save = saveConsent;
   msg.edit = 'cart-v2';
   send(msg,function(code){
     if (!current()) return;
@@ -408,7 +434,7 @@ node('proceed').onclick = function(){
       node('proceed').disabled = false;
       return problem('Press Select on your watch first, then confirm here.');
     }
-    if (code !== 'allowedEdit') return failure(code);
+    if (code !== (mode ? 'allowedEdit' : 'allowedSave')) return failure(code);
     clearFields();
     node('code').textContent = '';
     if (mode) {
@@ -421,34 +447,26 @@ node('proceed').onclick = function(){
     }
     authorized = true;
     node('access').disabled = false;
-    node('privacy').hidden = node('optIn').hidden = node('optIn').disabled = stored !== 'empty';
-    stage('credentials',3,'Sign in');
+    stage('credentials',3,'Sign in and save');
     message('');
   });
 };
-node('connect').onclick = function(){ signIn(false); };
-node('optIn').onclick = function(){
-  if (usable() && !node('optIn').disabled && stored === 'empty') signIn(true);
-};
-function signIn(remember){
-  if (!authorized || node('access').disabled || !current()) return;
+node('connect').onclick = function(){
+  if (!authorized || node('access').disabled || !usable() || !current()) return;
   if (!node('login').value.trim()) return problem('Enter your Nextcloud username.');
   if (!node('pass').value) return problem('Enter your Nextcloud app password.');
   // The explicit Sign in action grants exactly the cart scope shown here
   // and approved on the watch. No credentials or consent on earlier steps.
-  var msg = {op:'connect',ticket:ticket,label:label,base:bound,login:node('login').value,
-    pass:node('pass').value,consent:true,editConsent:true,returns:true};
-  submit(msg,remember);
-}
+  submitSave({op:'connectSave',ticket:ticket,label:label,base:bound,login:node('login').value,
+    pass:node('pass').value,consent:true,editConsent:true,returns:true,save:saveConsent});
+};
 node('restore').onclick = function(){
   if (!mode || node('restore').disabled || !usable() || !current()) return;
   var msg = {op:'restore',ticket:ticket,label:label,base:bound,consent:true};
   msg.editConsent = msg.returns = true;
-  submit(msg,false);
+  submit(msg);
 };
-function submit(msg,remember) {
-  var intent = {op:'discard',ticket:ticket,label:label};
-  if (remember) msg.remember = 'shop-v2';
+function submit(msg) {
   lock();
   node('base').value = '';
   stage('',0,'Sending sign-in…');
@@ -456,10 +474,6 @@ function submit(msg,remember) {
   send(msg,function(code){
     if (code !== 'linked') return failure(code === 'blocked' ? 'blocked' : 'connectLost');
     stage('finish',0,'Sign-in sent');
-    if (remember) {
-      askSave(intent);
-      return message('Check your watch for the result. Choose below within 2 minutes. Nothing has been saved yet.');
-    }
     message('Check your watch for the sign-in result. Follow the prompt on your watch to add or return an item.');
   });
 };
@@ -482,6 +496,8 @@ var errors = {
   disconnectLost:'Couldn’t confirm the disconnect. Try Disconnect again or revoke the app password in Nextcloud.',
   invalid:'Check the Nextcloud address and try again.',
   blocked:'Couldn’t confirm this request. Check the address and try again.',
+  noStorage:'Phone storage is unavailable. Use the official Pebble app and check session again.',
+  replaced:'A saved sign-in already exists. Check session to use it or Forget it before setting up a new login.',
   unsupported:'This address didn’t report a compatible Pantry app. Use Nextcloud Pantry 0.39.0 or later.',
   offline:'Can’t reach Nextcloud. Check your connection and try again.',
   timeout:'Nextcloud took too long to respond. Please try again.',
@@ -528,6 +544,7 @@ Pebble.addEventListener('ready',function(event){
   if (event.target !== 'pkjs') return;
   if (probing) { probing.stale = true; return; }
   if (!safe()) return;
+  if (saving) return pollSave();
   if (offer || localWait) return availability(null);
   if (ready) return checkSession();
   ready = true;
@@ -538,7 +555,7 @@ Pebble.addEventListener('ready',function(event){
 node('verify').onclick = function(){ verify(); };
 node('shop').onclick = function(){ if (!node('shop').disabled && usable()) verify('shop'); };
 function verify(selection){
-  if (!ready || !safe() || node('verify').disabled) return;
+  if (!usable() || node(selection ? 'shop' : 'verify').disabled) return;
   var base = node('base').value;
   if (!valid(base)) return problem('Enter the full HTTPS address without a final slash, such as https://cloud.example.org');
   lock();
@@ -552,8 +569,9 @@ function verify(selection){
   message('Checking your Nextcloud address…');
   var msg = {op:'verify',base:base,ticket:ticket,idle:true};
   if (mode) msg.saved = true;
+  else msg.save = saveConsent;
   msg.edit = 'cart-v2';
-  var prefix = 'verifiedEdit:';
+  var prefix = mode ? 'verifiedEdit:' : 'verifiedSave:';
   send(msg,function(code){
     if (code === 'pending' || code === 'temporary') return availability(code);
     if (typeof code !== 'string' || code.indexOf(prefix)!==0 || !/^[0-9A-F]{8}$/.test(code.slice(prefix.length))) return failure(code);

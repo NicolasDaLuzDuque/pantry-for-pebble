@@ -2,6 +2,13 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const html = require('node:fs').readFileSync('settings.html','utf8');
 const css = html.split('<style>')[1].split('</style>')[0];
+test('one-tap settings: one disclosed Sign in and save action sets up a new login',()=>{
+  const credentials=html.match(/<section hidden id="credentials">([\s\S]*?)<\/section>/)[1];
+  assert.deepEqual([...credentials.matchAll(/<button[^>]*>([^<]+)<\/button>/g)].map(m=>m[1]),['Sign in and save']);
+  assert.match(credentials,/dedicated, revocable app password/i);
+  assert.match(credentials,/official Pebble app.*private phone preferences.*not a vault/i);
+  assert.doesNotMatch(html,/Sign in, then ask to remember|Keep temporary|id="(?:save|skip|optIn)"/i);
+});
 
 // WCAG relative luminance, sRGB. Require opaque colors: the WebView host
 // behind this page can be charcoal even when it reports light mode.
@@ -43,20 +50,15 @@ test('settings omit obsolete pilot warnings at every step',()=>{
   const markup=html.split('<body>')[1].split('<script>')[0];
   assert.doesNotMatch(markup,/\bpilot\b|not verified on Android|not production[- ]ready/i);
 });
-test('the optional Remember choice keeps its account and storage caveats',()=>{
+test('new sign-in discloses storage, future solo cart access and Forget before consent',()=>{
   const privacy=html.match(/<p\b[^>]*\bid="privacy"[^>]*>(.*?)<\/p>/s)?.[1].replace(/<[^>]+>/g,'');
-  assert.ok(privacy,'show guidance beside the opt-in button');
-  for(const caveat of [/Remember sign-in is optional/i,/limited account/i,/dedicated, revocable app password/i,
-    /readable, not a vault/i,/backup or transfer.*restore/i,/same UUID.*read/i,/install only trusted updates/i])
-    assert.match(privacy,caveat);
-});
-test('storage is optional, shopping is disclosed before saving and no separate modes are offered',()=>{
-  const notice=html.split('id="saving"')[1].split('id="save"')[0];
-  assert.match(notice,/future solo trips.*ready to shop/i);
-  assert.match(notice,/add.*return.*undo/i);assert.match(notice,/never changes the cart/i);
+  for(const caveat of [/dedicated, revocable app password/i,/plain text, not a vault/i,/backups/i,
+    /same app ID.*read/i,/install only trusted updates/i,/use Forget/i])assert.match(privacy,caveat);
+  const notice=html.split('id="privacy"')[1].split('id="connect"')[0];
+  assert.match(notice,/future solo trips.*ready to shop/i);assert.match(notice,/add.*return.*undo/i);
+  assert.match(notice,/never changes the cart/i);
   assert.doesNotMatch(html,/Remember shopping access|Enable cart|View trip|choose viewing|viewScope|id="use"|Sign in to view/i);
-  assert.match(html,/Disconnect.*keeps.*saved sign-in/i);
-  assert.match(html,/Forget.*removes.*saved sign-in/i);
+  assert.match(html,/Disconnect.*keeps.*saved sign-in/i);assert.match(html,/Forget.*removes.*saved sign-in/i);
 });
 test('saved sign-in is part of the same app, not an installer or a diagnostic',()=>{
   const pkg = JSON.parse(require('node:fs').readFileSync('package.json','utf8'));
@@ -65,12 +67,12 @@ test('saved sign-in is part of the same app, not an installer or a diagnostic',(
   assert.deepEqual(pkg.pebble.usesPermissions,['Internet']);
   assert.equal(pkg.pebble.configPage,'settings.html');
   const markup=html.split('<body>')[1].split('<script>')[0];
-  for(const id of ['optIn','forget','savedOptions','forgetting','returning','saving','privacy'])
+  for(const id of ['forget','savedOptions','forgetting','returning'])
     assert.match(markup,new RegExp('<[^>]*id="'+id+'"[^>]*hidden|<[^>]*hidden[^>]*id="'+id+'"'));
-  for(const label of ['Remember sign-in','Use saved sign-in','Forget and disconnect'])assert.ok(markup.includes(label));
+  for(const label of ['Sign in and save','Use saved sign-in','Forget and disconnect'])assert.ok(markup.includes(label));
 });
-test('release metadata declares version 0.8.6',()=>{
-  assert.equal(require('../package.json').version,'0.8.6');
+test('release metadata declares version 0.8.7',()=>{
+  assert.equal(require('../package.json').version,'0.8.7');
 });
 test('setup and save receipt disclose the four-hour maximum without implying a saved session',()=>{
   assert.equal((html.match(/Access lasts up to 4 hours/g)||[]).length,4);
@@ -89,7 +91,7 @@ test('one shopping setup, cart scope before approval and at deliberate sign-in',
   assert.match(approval,/Select.*Back/);assert.match(approval,/code/i);
   const signing=markup.split('id="pass"')[1].split('id="connect"')[0];
   for(const copy of [approval,signing]) assert.match(copy,/read.*account ID.*trip.*add.*return selected cart items.*undo/i);
-  assert.match(signing,/signing in/i);
+  assert.match(signing,/signing in/i);assert.match(signing,/plain text, not a vault/i);
   assert.doesNotMatch(markup,/\b(test|testing|demo|simulate|sample|offline|debug|anonymous|capabilities)\b/i);
   assert.doesNotMatch(markup,/<input[^>]*\bchecked\b/i);
   assert.doesNotMatch(html,/\b(?:preset|sample|noTrip)\b/);
@@ -100,10 +102,10 @@ test('one shopping setup, cart scope before approval and at deliberate sign-in',
   assert.match(note,/not.*same time/i);assert.match(note,/don.t share.*switch stores/i);
   assert.match(markup,/role="status"/);
   const digest=require('node:crypto').createHash('sha256').update(html.split('<script>')[1].split('</script>')[0]).digest('base64');
-  assert.equal(digest,'S6yfiWVkzixmHQLTPbMlcPujdaX6Y9MAV4iQBJw2nD8=','settings script matches reviewed 0.8.6');
+  assert.ok(html.includes(`script-src 'sha256-${digest}'`),'settings script must be hash-pinned');
   assert.match(html,/\[hidden\]\s*\{\s*display:\s*none\s*!important/);
   assert.deepEqual([...markup.matchAll(/\bid="(\w+)"/g)].map(m=>m[1]).sort(),
-    'disconnect step title status server base savedOptions shop verify destination bound approval code cartScope proceed credentials access login pass connect privacy optIn returning restoreScope restore finish temporary saving save skip forgetting confirmForget keep retained forget check'.split(' ').sort());
+    'disconnect step title status server base savedOptions shop verify destination bound approval code cartScope proceed credentials access login pass connect privacy returning restoreScope restore finish temporary forgetting confirmForget keep retained forget check'.split(' ').sort());
 });
 test('session check is distinct from Check address and explains temporary access',()=>{
   assert.match(html,/<button id="check" hidden disabled>Check session<\/button>/);

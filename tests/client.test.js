@@ -302,7 +302,7 @@ test('retired fixture commands are denied without setup, data or network',async(
   }
   assert.equal(b.env.calls.length,0);assert.ok(!b.out.some(x=>x.Title||x.Hint));
 });
-function settings(input={},send=()=>Promise.resolve('verifiedEdit:'+proof().slice(0,8).toUpperCase()),probe=async()=>'none') {
+function settings(input={},send=()=>Promise.resolve('verifiedSave:'+proof().slice(0,8).toUpperCase()),probe=async()=>'none',archivedPage) {
   const ui={}; const event={};const calls=[],checks=[];const timers=new Map();
   const get=id=>{assert.ok(html.includes(`id="${id}"`),`missing element: ${id}`);return ui[id] ||= {value:'',disabled:true,textContent:''};};
   const win={location:{protocol:'data:',origin:'null'},crypto:require('node:crypto').webcrypto,
@@ -313,7 +313,7 @@ function settings(input={},send=()=>Promise.resolve('verifiedEdit:'+proof().slic
       calls.push([k,{...msg}]);return send(msg);
     }}};
   win.window=win.top=win;Object.assign(win,input);
-  const html=fs.existsSync('settings.html')?fs.readFileSync('settings.html','utf8'):'';
+  const html=archivedPage||(fs.existsSync('settings.html')?fs.readFileSync('settings.html','utf8'):'');
   if(html) {
     const source=html.match(/<script>([\s\S]+)<\/script>/)[1];
     vm.runInNewContext(source,win);
@@ -342,7 +342,7 @@ test('local settings isolation', async () => {
 });
 
 test('cart access requires fresh watch approval and deliberate one-shot phone sign-in', async () => {
-  const ui=settings({},m=>Promise.resolve(m.op==='verify'?'verifiedEdit:'+proof().slice(0,8).toUpperCase():m.op==='proceed'?'allowedEdit':m.op==='connect'?'linked':'disconnected'));
+  const ui=settings({},m=>Promise.resolve(m.op==='verify'?'verifiedSave:'+proof().slice(0,8).toUpperCase():m.op==='proceed'?'allowedSave':m.op==='connectSave'?'acceptedSave':'disconnected'));
   const {get,event,calls,html}=ui;
   assert.match(html,/id="access" disabled/);assert.match(html,/id="pass" type="password" autocomplete="off"/);
   event.ready({target:'pkjs'});await flush();
@@ -489,8 +489,9 @@ test('untrusted config origins cannot unlock release', async () => {
   assert.equal(env.calls.length,1);
   const storage = fs.readFileSync('src/pkjs/remember.js','utf8');
   // Allow only the reviewed calls in the dedicated, gated PKJS module.
-  const operations = storage.match(/store\(\)\.\w+\([^)]*\)/g);
-  assert.deepEqual(operations,['getItem(key)','setItem(key,raw)','getItem(key)','getItem(key)','getItem(key)','removeItem(key)','getItem(key)'].map(op=>'store().'+op));
+  const operations = storage.match(/(?:store\(\)|storage)\.\w+\([^)]*\)/g);
+  assert.deepEqual(operations,['store().getItem(key)','storage.getItem(key)','storage.setItem(key,raw)','storage.getItem(key)',
+    'store().setItem(key,raw)','store().getItem(key)','store().getItem(key)','store().getItem(key)','store().removeItem(key)','store().getItem(key)']);
   const access = "if (env.__localStorageShimmed !== true) throw new Error('unavailable');\n    return env.localStorage;";
   assert.ok(storage.includes(access));
   const checked = storage.replace(access,'');
@@ -540,9 +541,9 @@ test('setup shows just one stage and distinguishes sign-in submission from authe
   await approve();stage('credentials');assert.equal(get('bound').textContent,base);
   assert.equal(get('code').textContent,'');assert.equal(get('proceed').disabled,true);
   const input=consent();get('login').value=input.login;get('pass').value=input.pass;
-  get('connect').onclick();get('connect').onclick();await flush();stage('finish');
-  assert.equal(page.calls.filter(([,m])=>m.op==='connect').length,1);
-  assert.match(get('status').textContent,/watch/i);assert.doesNotMatch(get('status').textContent,/signed in|connected|success/i);
+  get('connect').onclick();get('connect').onclick();await flush();assert.deepEqual(['server','approval','credentials','finish'].filter(x=>!get(x).hidden),[]);
+  assert.equal(page.calls.filter(([,m])=>m.op==='connectSave').length,1);
+  assert.match(get('status').textContent,/checking your account/i);assert.doesNotMatch(get('status').textContent,/signed in|connected|success/i);
   assert.equal(get('bound').textContent,'');get('disconnect').onclick();await flush();stage('server');
   assert.equal(get('access').disabled,true);assert.equal(get('base').value,'');assert.equal(get('verify').disabled,false);
 });
@@ -568,32 +569,24 @@ test('incomplete sign-in explains missing input without sending or losing watch 
   assert.equal(page.calls.length,count);assert.ok(!get('credentials').hidden);
   get('connect').onclick();await flush();assert.equal(page.calls.length,count+1);
 });
-test('lost sign-in or disconnect replies never claim success or strand the page',async()=>{
-  for(const op of ['connect','disconnect'])for(const way of ['reject','silent']){
+test('lost disconnect replies never claim success or strand the page',async()=>{
+  for(const way of ['reject','silent']){
     let late;
-    const p=settings({},m=>m.op===op ? (way==='reject'?Promise.reject(Error('lost')):new Promise(r=>late=r)) :
-      Promise.resolve(m.op==='verify'?'verifiedEdit:ABCDEF01':'allowedEdit'));
+    const p=settings({},m=>m.op==='disconnect' ? (way==='reject'?Promise.reject(Error('lost')):new Promise(r=>late=r)) : Promise.resolve('unknown'));
     const {get,event,timers}=p;event.ready({target:'pkjs'});await flush();
-    if(op==='connect') {
-      get('base').value=base;get('verify').onclick();await flush();
-      get('proceed').onclick();await flush();
-      const input=consent();get('login').value=input.login;get('pass').value=input.pass;
-    }
-    get(op).onclick();await flush();
+    get('disconnect').onclick();await flush();
     if(way==='silent') {
       assert.equal(timers.size,1);const [expire,ms]=[...timers][0];assert.ok(ms<=20000);expire();
-      late(op==='connect'?'linked':'disconnected');await flush();
+      late('disconnected');await flush();
     }
     assert.ok(!get('disconnect').disabled && get('credentials').hidden && get('finish').hidden);
     assert.ok(get('server').hidden && get('verify').disabled,'disconnect before another sign-in');
-    assert.equal(get('pass').value,'');assert.equal(get('login').value,'');
-    assert.match(get('status').textContent,op==='connect'?/watch.*disconnect/i:/disconnect.*again/i);
-    assert.doesNotMatch(get('status').textContent,/disconnected|signed in/i);
-    assert.equal(p.calls.filter(([,m])=>m.op===op).length,1);
+    assert.match(get('status').textContent,/disconnect.*again/i);assert.doesNotMatch(get('status').textContent,/disconnected|signed in/i);
+    assert.equal(p.calls.filter(([,m])=>m.op==='disconnect').length,1);
   }
 });
 test('phone retry focuses each new step and cannot inherit an old approval timer',async()=>{
-  const {get,event,timers,calls}=settings({},async m=>m.op==='verify'?'verifiedEdit:ABCDEF01':'disconnected'),titles=[];
+  const {get,event,timers,calls}=settings({},async m=>m.op==='verify'?'verifiedSave:ABCDEF01':'disconnected'),titles=[];
   get('title').focus=()=>titles.push(get('title').textContent);
   event.ready({target:'pkjs'});await flush();get('base').value=base;get('verify').onclick();await flush();
   const old=[...timers.keys()][0];get('disconnect').onclick();await flush();
@@ -624,7 +617,7 @@ test('lost or malformed approval replies retire the matching cart gate, not a la
   }
 });
 test('delayed bridge callbacks cannot open credentials or report success for a newer attempt',async()=>{
-  for(const phase of ['verify','proceed','connect']) {
+  for(const phase of ['verify','proceed']) {
     const b=boot(!!process.env.BUNDLE);b.events.ready();let late;
     const ui=settings({},async m=>{
       const answer=await b.config(m);
@@ -636,9 +629,6 @@ test('delayed bridge callbacks cannot open credentials or report success for a n
     const old=await verify();
     if(phase!=='verify'){
       assert.equal(b.watch('approveCart',1,old.Token).State,'approvedCart');get('proceed').onclick();await flush();
-      if(phase==='connect') {
-        const input=consent();get('login').value=input.login;get('pass').value=input.pass;get('connect').onclick();await flush();
-      }
     }
     assert.ok(late);get('disconnect').onclick();await flush();const fresh=await verify();
     assert.notEqual(fresh.Token,old.Token);assert.equal(b.watch('approveCart',2,old.Token).State,'stale');
@@ -652,8 +642,8 @@ test('two minutes start with Check address even when preflight is slow and page 
   for(const edge of ['verify','proceed','sign-in','rollback','base']) {
     let now=5000;
     const ui=settings({Date:{now:()=>now}},async m=>{
-      if(m.op==='verify'){now+=edge==='verify'?120000:6000;return 'verifiedEdit:1234ABCD';}
-      if(m.op==='proceed'){if(edge==='proceed')now+=114000;return 'allowedEdit';}
+      if(m.op==='verify'){now+=edge==='verify'?120000:6000;return 'verifiedSave:1234ABCD';}
+      if(m.op==='proceed'){if(edge==='proceed')now+=114000;return 'allowedSave';}
       return 'disconnected';
     });
     const {get}=ui;ui.event.ready({target:'pkjs'});await flush();get('base').value=base;get('verify').onclick();await flush();
@@ -664,16 +654,18 @@ test('two minutes start with Check address even when preflight is slow and page 
       get('connect').onclick();await flush();
     }
     assert.equal(get('pass').value,'');assert.equal(get('code').textContent,'');assert.match(get('status').textContent,/expired/i);
-    assert.ok(!ui.calls.some(([,m])=>m.op==='connect'));assert.equal(ui.calls.at(-1)[1].op,'abandon');
+    assert.ok(!ui.calls.some(([,m])=>m.op==='connectSave'));assert.equal(ui.calls.at(-1)[1].op,'abandon');
   }
 });
-test('malformed sign-in acknowledgement is uncertain until a confirmed disconnect',async()=>{
-  const ui=settings({},async m=>({verify:'verifiedEdit:1234ABCD',proceed:'allowedEdit',connect:'unexpected',disconnect:'disconnected'})[m.op]);
-  const {get}=ui;ui.event.ready({target:'pkjs'});await flush();get('base').value=base;get('verify').onclick();await flush();
+test('malformed new sign-in acknowledgement cannot claim storage or trigger a fallback',async()=>{
+  let now=1000;
+  const ui=settings({Date:{now:()=>now}},async m=>({verify:'verifiedSave:1234ABCD',proceed:'allowedSave',connectSave:'unexpected',disconnect:'disconnected'})[m.op]);
+  const {get,timers}=ui;ui.event.ready({target:'pkjs'});await flush();get('base').value=base;get('verify').onclick();await flush();
   get('proceed').onclick();await flush();const input=consent();get('login').value=input.login;get('pass').value=input.pass;
   get('connect').onclick();await flush();assert.ok(get('server').hidden && get('finish').hidden && get('verify').disabled);
-  assert.match(get('status').textContent,/watch.*disconnect/i);assert.equal(get('pass').value,'');
-  get('disconnect').onclick();await flush();assert.ok(!get('server').hidden && !get('verify').disabled);
+  now+=25000;[...timers.keys()][0]();await flush();assert.match(get('status').textContent,/couldn.t confirm saving/i);assert.equal(get('pass').value,'');
+  assert.deepEqual(ui.calls.map(([,m])=>m.op),['verify','proceed','connectSave']);
+  get('check').onclick();await flush();assert.ok(!get('server').hidden && !get('verify').disabled);
 });
 test('watch gate rejects self approval and binds one fresh action',async()=>{
   const {cfg,send,env,notices}=app();const {check,join}=forms();
@@ -725,22 +717,21 @@ test('authorization requires random and observable request controls',async()=>{
   assert.equal((await send('sync')).State,'setup');
 });
 const flush=()=>new Promise(setImmediate);
-// Retain the actual settings script while replacing the PKJS controller,
-// as in pantry-upgrade/upgrade.cjs. Simulates lifecycle, not Android.
+// The same settings WebView can outlive the PKJS runtime. A later
+// availability check observes the record, never another request's receipt.
 for(const kind of ['cold','expiry','suspended expiry','denied','warm','watch disconnect'])test('retained receipt: '+kind,async()=>{
-  let now=1000;
-  const runtime=()=>{const x=boot(!!process.env.BUNDLE);x.env.now=()=>now;x.events.ready();return x;};
+  let now=1000;const store=new Map();
+  const runtime=()=>{const x=boot(!!process.env.BUNDLE,true,undefined,env=>{
+    env.now=()=>now;env.localStorage={getItem:k=>store.get(k)??null,setItem:(k,v)=>store.set(k,v),removeItem:k=>store.delete(k)};
+  });x.events.ready();return x;};
   let b=runtime();const config=m=>b.config(m),page=settings({},config,config),{event,get}=page;
   const click=async id=>{assert.equal(get(id).disabled,false,id);get(id).onclick();await flush();};
-  async function link(){
-    get('base').value=base;await click('verify');const prompt=b.out.at(-1);
-    assert.equal(prompt.State,'confirmCart');assert.equal(b.watch('approveCart',20,prompt.Token).State,'approvedCart');
-    await click('proceed');const input=consent();get('login').value=input.login;get('pass').value=input.pass;
-    get('connect').onclick();await flush();assert.equal(get('title').textContent,'Sign-in sent');
-    assert.equal(get('login').value,'');assert.equal(get('pass').value,'');
-  }
-  event.ready({target:'pkjs'});await flush();await link();
-  const network=b.env.fetch,c=await cartTrial(b);
+  event.ready({target:'pkjs'});await flush();get('base').value=base;await click('verify');const prompt=b.out.at(-1);
+  assert.equal(prompt.State,'confirmCart');assert.equal(b.watch('approveCart',20,prompt.Token).State,'approvedCart');
+  await click('proceed');const input=consent();get('login').value=input.login;get('pass').value=input.pass;
+  const c=await cartTrial(b);
+  get('connect').onclick();await flush();[...page.timers.keys()][0]();await flush();
+  assert.match(get('status').textContent,/^Sign-in saved\./);assert.equal(get('login').value+get('pass').value,'');
   if(kind==='denied'){c.sim.status=401;assert.equal((await c.send('sync')).State,'auth');}
   else assert.equal((await c.send('sync')).State,'item');
   now+=60000;
@@ -752,26 +743,22 @@ for(const kind of ['cold','expiry','suspended expiry','denied','warm','watch dis
   }
   if(kind==='watch disconnect')assert.equal(b.watch('disconnect',21).State,'setup');
   if(kind!=='warm')for(let seq=1;seq<=3;seq++)assert.equal(b.watch('sync',seq).State,'setup');
-  const n=c.trace.length,requests=b.env.calls.length;page.document.visibilityState='hidden';event.visibilitychange?.();
-  page.document.visibilityState='visible';event.visibilitychange?.();event.pageshow?.();await flush();
+  const n=c.trace.length,requests=b.env.calls.length;
+  page.document.visibilityState='hidden';event.visibilitychange();
+  page.document.visibilityState='visible';event.visibilitychange();event.pageshow();await flush();
   assert.equal(c.trace.length,n);assert.equal(b.env.calls.length,requests);
-  assert.deepEqual(page.calls.map(([,m])=>m.op),['verify','proceed','connect']);
+  assert.deepEqual(page.calls.map(([,m])=>m.op),['verify','proceed','connectSave','saveStatus']);
+  assert.doesNotMatch(get('status').textContent,/^Sign-in saved\./);
   if(kind==='warm'){
-    assert.match(get('title').textContent,/temporary/i);assert.match(get('status').textContent,/refresh/i);
+    assert.match(get('title').textContent,/phone session/i);assert.match(get('status').textContent,/refresh/i);
     assert.ok(get('server').hidden && get('verify').disabled);
     b.watch('sync',1);await flush();assert.equal(b.out.at(-1).State,'item');assert.equal(b.out.at(-1).Token,MAX_ACCESS_SECONDS-60);
   }else{
-    assert.ok(get('finish').hidden && !get('server').hidden && !get('verify').disabled,'stale finish must offer fresh sign-in');
-    assert.match(get('status').textContent,/no .*session/i);
-    if(kind!=='cold')b.env.fetch=network;
-    await link();const again=await cartTrial(b),before=b.out.length;
-    again.watch('sync',42);await flush();
-    assert.deepEqual(b.out.slice(before).map(x=>[x.Seq,x.State]),[[42,'item']]);
-    assert.equal(again.trace.length,8);
-    assert.deepEqual(page.calls.map(([,m])=>m.op),['verify','proceed','connect','verify','proceed','connect']);
+    assert.ok(get('finish').hidden && !get('server').hidden && get('verify').disabled);
+    assert.equal(get('shop').disabled,false);assert.match(get('status').textContent,/saved sign-in is on this phone/i);
   }
   assert.deepEqual(page.checks,[['pkjs',{op:'status'}],['pkjs',{op:'status'}]]);
-  assert.ok(page.calls.filter(([,m])=>m.op==='verify').every(([,m])=>m.idle===true));
+  assert.equal(page.calls[0][1].idle,true);
 });
 test('a missing bridge on return cannot leave a previous session on screen',async()=>{
   let state='temporary';const page=settings({},undefined,async()=>state);
@@ -839,7 +826,7 @@ test('PKJS ready during status retires a held temporary reply and checks the new
   ready();await flush();const [old]=p.timers.keys();assert.equal(p.checks.length,1);
   runtime=cold;cold.events.ready();ready();release();await flush();old();await flush();
   assert.equal(p.get('finish').hidden,true,'old runtime cannot report temporary after replacement');
-  assert.ok(!p.get('server').hidden && !p.get('verify').disabled);assert.match(p.get('status').textContent,/no temporary session/i);
+  assert.ok(!p.get('server').hidden && !p.get('verify').disabled);assert.match(p.get('status').textContent,/no sign-in on this phone/i);
   assert.deepEqual(p.checks,[['pkjs',{op:'status'}],['pkjs',{op:'status'}]]);
   assert.equal(p.timers.size,0);assert.equal(p.calls.length,0);assert.equal(cold.env.calls.length,0);
   assert.equal(await warm.config({op:'status'}),'temporary:empty');
@@ -872,7 +859,7 @@ test('ready churn during observation is bounded, cannot authorize and allows a m
 test('returning from pagehide or suspension cannot consume stale probe results',async()=>{
   for(const kind of ['pagehide','hidden','disconnect','timeout']){
     const pending=[];
-    const p=settings({},async m=>m.op==='verify'?'verifiedEdit:1234ABCD':'disconnected',()=>new Promise(r=>pending.push(r)));
+    const p=settings({},async m=>m.op==='verify'?'verifiedSave:1234ABCD':'disconnected',()=>new Promise(r=>pending.push(r)));
     const {get,event,document,timers}=p;event.ready({target:'pkjs'});const [old]=timers.keys();
     if(kind==='pagehide'){
       event.pagehide();event.ready({target:'pkjs'});assert.equal(p.checks.length,1);
@@ -893,15 +880,14 @@ test('returning from pagehide or suspension cannot consume stale probe results',
   }
 });
 test('dismissed setup clears inputs, restores status and never promotes late handoffs',async()=>{
-  for(const op of ['approval','credentials','connect','disconnect']){
-    let late;const p=settings({},m=>m.op===op?new Promise(r=>late=r):Promise.resolve(m.op==='verify'?'verifiedEdit:ABCD1234':'allowedEdit'));
+  for(const op of ['approval','credentials','disconnect']){
+    let late;const p=settings({},m=>m.op===op?new Promise(r=>late=r):Promise.resolve(m.op==='verify'?'verifiedSave:ABCD1234':'allowedSave'));
     const {get,event}=p;event.ready({target:'pkjs'});await flush();
     if(op==='disconnect')get('disconnect').onclick();
     else {
       get('base').value=base;get('verify').onclick();await flush();
       if(op!=='approval'){
         get('proceed').onclick();await flush();const credentials=consent();get('login').value=credentials.login;get('pass').value=credentials.pass;
-        if(op==='connect')get('connect').onclick();
       }
     }
     event.ready({target:'pkjs'});event.visibilitychange();get('check').onclick();assert.equal(p.checks.length,1);
@@ -909,7 +895,7 @@ test('dismissed setup clears inputs, restores status and never promotes late han
     assert.equal(get('login').value,'');assert.equal(get('pass').value,'');assert.equal(get('code').textContent,'');
     assert.ok(get('credentials').hidden && get('access').disabled && !get('disconnect').disabled);
     if(late){
-      late(op==='connect'?'linked':'disconnected');await flush();
+      late('disconnected');await flush();
       assert.equal(p.checks.length,1);assert.ok(get('server').hidden && get('finish').hidden && get('verify').disabled);
       assert.match(get('title').textContent,/uncertain/i);assert.equal(p.calls.filter(([,m])=>m.op===op).length,1);
     }else{
@@ -941,13 +927,13 @@ test('page cancellation clears staged watch permission and ignores delayed verif
     await flush();
     assert.equal(get('login').value,'');assert.equal(get('pass').value,'');assert.equal(get('access').disabled,true);
     const {edit,...grant}=page.calls[1][1];assert.equal(edit,'cart-v2');
-    assert.equal(await config({...grant,op:'connect',...input,editConsent:true,returns:true}),'blocked',mode);
+    assert.equal(await config({...grant,op:'connectSave',...input,editConsent:true,returns:true}),'blocked',mode);
     assert.equal(env.calls.length,1);
   }
   let release;
   const ui=settings({},m=>m.op==='verify'?new Promise(r=>release=r):Promise.resolve('disconnected'));
   ui.event.ready({target:'pkjs'});await flush();ui.get('base').value=base;ui.get('verify').onclick();ui.get('disconnect').onclick();
-  release('verifiedEdit:'+proof().slice(0,8).toUpperCase());await flush();assert.equal(ui.get('proceed').disabled,true);
+  release('verifiedSave:'+proof().slice(0,8).toUpperCase());await flush();assert.equal(ui.get('proceed').disabled,true);
 });
 test('internal read approval reaches authenticated reads but no cart authority',async()=>{
   const {watch,env,config,out}=boot(!!process.env.BUNDLE),{check,join}=forms();
@@ -997,9 +983,8 @@ test('superseding checks settle once; failed credential submission cannot replay
 });
 test('unmodified runtime hostile redirect expiry offline and late callback',async()=>{
   for(const mode of ['redirect','expiry','offline','reset','none']) {
-    const {watch,get,approve,env,out,timers,config}=await openSettings();await approve();
-    const input=consent();get('login').value=input.login;get('pass').value=input.pass;
-    get('connect').onclick();await flush();assert.equal(out.at(-1).State,'linked');
+    const b=boot(!!process.env.BUNDLE),{watch,env,out,timers,config}=b;b.events.ready();await authorizeEdit(b);
+    assert.equal(out.at(-1).State,'linked');
     const seen=[];let release;
     env.fetch=async(url,opt)=>{
       seen.push({url,opt});if(mode==='offline')throw Error('offline');
@@ -1021,13 +1006,11 @@ test('unmodified runtime hostile redirect expiry offline and late callback',asyn
 });
 test('watch cancel survives connect and aborts in-flight sync without late delivery',async()=>{
   for(const order of ['before','after','during','replacement']) {
-    const {get,approve,ask,watch,env,config,timers,out}=await openSettings();
-    await approve();const submit=()=>{
-      const input=consent();get('login').value=input.login;get('pass').value=input.pass;
-      get('connect').onclick();
-    };
+    const b=boot(!!process.env.BUNDLE),{watch,env,config,timers,out}=b;b.events.ready();
+    const {check,join}=forms();await stage(config,(op,token)=>watch(op,1,token),out,check,join);
+    const ask=out.find(x=>x.State==='confirm');
     if(order==='before') assert.equal(watch('cancel',2,ask.Token).State,'setup');
-    submit();await flush();
+    assert.equal(await config(join),order==='before'?'blocked':'linked');
     if(order!=='before') {
       assert.equal(out.at(-1).State,'linked');
       assert.ok(out.at(-1).Token===ask.Token,'queued linked must carry its own event');
@@ -1742,16 +1725,19 @@ test('shopping sign-in grants only after watch approval; no writes until a delib
   const b=await openSettings(),{get,page:ui,ask,watch,approve,replies,env}=b;
   for(const stale of ['approve','approveEdit']) assert.equal(watch(stale,1,ask.Token).State,'stale');
   await b.proceed();assert.equal(replies.at(-1),'waiting');assert.ok(get('credentials').hidden);
-  assert.equal(ui.calls.length,2);await approve();assert.equal(replies.at(-1),'allowedEdit');
+  assert.equal(ui.calls.length,2);await approve();assert.equal(replies.at(-1),'allowedSave');
   assert.equal(watch('approveCart',2,ask.Token).State,'stale');
   const input=consent();get('login').value=input.login;get('pass').value=input.pass;
-  await flush();assert.ok(!ui.calls.some(([,m])=>m.op==='connect'));
+  await flush();assert.ok(!ui.calls.some(([,m])=>m.op==='connectSave'));
+  const map=new Map();env.localStorage={getItem:k=>map.get(k)??null,setItem:(k,v)=>map.set(k,v)};
+  const {send,posts,trace}=await cartTrial(b);
   get('connect').onclick();await flush();assert.equal(b.out.at(-1).State,'linked');
   assert.equal(get('pass').value,'');assert.equal(get('login').value,'');
   assert.equal(env.calls.length,1);assert.ok(env.calls.every(c=>c.options.method==='GET' && !c.options.headers.Authorization));
-  assert.ok(replies.every(x=>/^verifiedEdit:[0-9A-F]{8}$|^(?:allowedEdit|linked|waiting)$/.test(x)));
+  assert.ok(replies.every(x=>/^verifiedSave:[0-9A-F]{8}$|^(?:allowedSave|acceptedSave|waiting)$/.test(x)));
+  assert.equal(trace.length,8);assert.ok(trace.every(([method])=>method==='GET'));assert.equal(map.size,1);
   assert.equal(await b.config(ui.calls.at(-1)[1]),'blocked');
-  const {send,posts}=await cartTrial(b);const page=await send('sync');assert.equal(posts.length,0);
+  const page=await send('sync');assert.equal(posts.length,0);
   const p=await send('check',page.Action);assert.equal(p.Undo,'Pears');assert.equal(p.Buzz,1);
   assert.equal((await send('undo',p.Action)).Title,'Pears');assert.equal(posts.length,2);
   for(const [i,action] of ['check','uncheck'].entries()) {
@@ -1811,12 +1797,12 @@ test('edit rejects impossible remaining count before POST and checks nullable st
   }
 });
 test('phone rejects legacy read grants at verification and proceed, with no credential handoff',async()=>{
-  for(const response of ['verified:ABCDEF01','allowed','allowedEdit ','verifiedEdit:bad']) {
-    const ui=settings({},async m=>m.op==='verify' && response.startsWith('allowed')?'verifiedEdit:ABCDEF01':response);
+  for(const response of ['verified:ABCDEF01','verifiedEdit:ABCDEF01','allowed','allowedEdit','allowedSave ','verifiedSave:bad']) {
+    const ui=settings({},async m=>m.op==='verify' && response.startsWith('allowed')?'verifiedSave:ABCDEF01':response);
     const {get}=ui;ui.event.ready({target:'pkjs'});await flush();get('base').value=base;get('verify').onclick();await flush();
     get('proceed').onclick();await flush();get('connect').onclick();await flush();
     assert.ok(get('credentials').hidden && get('access').disabled && get('proceed').disabled);
-    assert.ok(!ui.calls.some(([,m])=>m.op==='connect'));assert.equal(get('code').textContent,'');
+    assert.ok(!ui.calls.some(([,m])=>m.op==='connectSave'));assert.equal(get('code').textContent,'');
   }
 });
 test('edit authorization rejected or redirected at write closes without forwarding; lost uncheck reconciles',async()=>{

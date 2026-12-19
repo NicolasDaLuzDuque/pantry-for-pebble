@@ -493,6 +493,10 @@ static void receive(DictionaryIterator *it, void *ctx) {
       return;
     }
     if (!bare && recovering) return;
+    if (!strcmp(state,"saveFailed")) {
+      if (exact_fields(it,3) && save_failure(field(it,MESSAGE_KEY_Hint),field(it,MESSAGE_KEY_Token))) clear();
+      return;
+    }
     if (lost_count || stopped) {
       if (ready && lost_count) { schedule_read(); return; }
       if (!session_ended(state)) return;

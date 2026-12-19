@@ -136,5 +136,13 @@ int main(void) {
   CHECK(accept_page(ui.seq,"item",2,600));CHECK(!details(ref,"",false));
   press("select"); CHECK(OP("check")); CHECK(!notice("ready","") && OP("check"));
   CHECK(accept_page(ui.seq,"unknown",0,0));CHECK(!ui.request);
+  CHECK(confirm("ABCD1234",ref));strcpy(ui.state,"confirmCart");press("select");
+  CHECK(!save_failure("none",newer) && OP("approveCart"));
+  CHECK(!save_failure("done",ref) && OP("approveCart"));
+  CHECK(save_failure("none",ref) && is("none") && !ui.token[0] && !ui.request);
+  CHECK(!notice("linked",ref));
+  CHECK(confirm("ABCD1234",newer));strcpy(ui.state,"confirmCart");press("select");
+  CHECK(accept_page(ui.seq,"approvedCart",false,0));press("back");
+  CHECK(!save_failure("auth",newer) && OP("cancel"));
   puts("Watch checks passed");
 }

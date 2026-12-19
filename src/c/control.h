@@ -157,14 +157,28 @@ static const char *pending_name(const char *title) {
 static bool stopping(void) {
   return ui.exit || (ui.request && (!strcmp(ui.request,"cancel") || !strcmp(ui.request,"disconnect")));
 }
+static bool matching_approval(const char *event) {
+  bool approving = prompting() && ui.request && !strcmp(ui.request,approval_op());
+  return (approving || approved()) && *event && !strcmp(event,ui.token);
+}
+static bool save_failure(const char *state, const char *event) {
+  if (stopping() || (!is("approvedCart") && !is("confirmCart")) || !matching_approval(event)) return false;
+  if (!strcmp(state,"savedInactive")) state="expired";
+  static const char *const errors[]={"none","solo","auth","closed","expired","replaced","invalid",
+    "offline","timeout","saveUnknown","noStorage","blocked"};
+  for (unsigned i=0;i<sizeof errors/sizeof *errors;i++) if (!strcmp(state,errors[i])) {
+    reset_page(errors[i]);
+    return true;
+  }
+  return false;
+}
 static bool notice(const char *state, const char *event) {
   if (!strcmp(state,"setup") || !strcmp(state,"expired")) reset_page(state);
   else if (stopping() || (writing() && !strcmp(state,"ready"))) return false;
   else if (!strcmp(state,"linked")) {
     // A queued notification can arrive before the approval ack, after Back,
     // or during another preflight. Only the matching approval may start a read.
-    bool approving = prompting() && ui.request && !strcmp(ui.request,approval_op());
-    if ((!approving && !approved()) || !*event || strcmp(event,ui.token)) return false;
+    if (!matching_approval(event)) return false;
     sync_now();
   }
   else if (!strcmp(state,"ready")) sync_now();

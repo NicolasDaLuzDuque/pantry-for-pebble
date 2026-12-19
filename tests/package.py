@@ -41,7 +41,7 @@ with ZipFile(pbw) as archive:
     assert len(menu) == 1 and menu[0]['type'] == 'bitmap'
     source_icon = (Path('resources') / menu[0]['file']).read_bytes()
     assert source_icon.startswith(png) and unpack_from('>II', source_icon, 16) == (25, 25)
-    assert info['versionLabel'] == '0.8.6', f"Expected 0.8.6 PBW, got {info['versionLabel']}"
+    assert info['versionLabel'] == '0.8.7', f"Expected 0.8.7 PBW, got {info['versionLabel']}"
     assert all(t in binary for t in (b'Refreshing...', b'Checking access...'))
     assert all(text in binary for text in [b'approve',b'cancel',b'Compare code',b'Back: cancel',b'approveCart',b'Add, return and undo',b'Select: approve',b'Adding...',b'Undoing...',b'Verify cart'])
     assert all(text in binary for text in [b'launch',b'Update sign-in?',b'No saved login',b'Saved login invalid',b'Storage unavailable'])
@@ -56,21 +56,23 @@ with ZipFile(pbw) as archive:
     assert not any(label in page for label in [b'checkbox', b'.checked', b'Allow cart edits', b'READ ONLY'])
     assert b'Future solo trips open ready to shop' in page
     assert all(term not in page for term in (b'Remember shopping access', b'View trip', b'Enable cart'))
-    assert all(term in page and term in archive.read('pebble-js-app.js') for term in (b'saveShop', b'shop-v2'))
+    script = archive.read('pebble-js-app.js')
+    assert all(term in page and term in script for term in (b'connectSave', b'phone-v1', b'saveStatus'))
+    assert all(term not in page + script for term in (b"'saveShop'", b"'shop-v2'", b'stageSave'))
+    assert b'saveFailed' in script and b'saveFailed' in binary
     assert b'I approved on my watch' in page and b'Sign-in sent' in page
     assert b'Nextcloud Pantry 0.39.0 or later' in page
-    assert all(text in page for text in [b'Check session', b'Session unknown', b'Temporary session', b'No temporary session', b'Setup in progress'])
+    assert all(text in page for text in [b'Check session', b'Session unknown', b'Temporary session', b'No sign-in on this phone', b'Setup in progress'])
     assert b'For a new sign-in, disconnect first' not in page
     assert b'localStorage' not in page + binary
-    script = archive.read('pebble-js-app.js')
     assert script.count(b'var SAVED_SIGN_IN = true;') == 1 and b'SAVED_SIGN_IN = false' not in script
     assert not re.search(rb'\bpilot\b|not verified on Android|not production[- ]ready', page, re.I), 'Obsolete pilot warning in bundled settings'
     privacy = re.search(rb'<p\b[^>]*\bid="privacy"[^>]*>(.*?)</p>', page, re.S)
     disclosure = re.sub(rb'<[^>]+>', b'', privacy[1]) if privacy else b''
     assert all(text in disclosure for text in (
-        b'Remember sign-in is optional', b'limited account', b'dedicated, revocable app password',
-        b'readable, not a vault', b'backup or transfer', b'same UUID', b'Install only trusted updates',
-    )), 'Missing Remember sign-in guidance in bundled settings'
+        b'dedicated, revocable app password', b'official Pebble app', b'private phone preferences',
+        b'plain text, not a vault', b'Backups', b'same app ID', b'Install only trusted updates',
+    )), 'Missing storage disclosure in bundled settings'
     inline_hashes = {}
     for tag in (b'script', b'style'):
         blocks = re.findall(rb'<' + tag + rb'>(.*?)</' + tag + rb'>', page, re.S)
@@ -86,7 +88,7 @@ with ZipFile(pbw) as archive:
     prefs = Path('src/pkjs/remember.js').read_bytes().split(b'\n', 2)[2].strip()
     normalized = script.replace(b'\n\t', b'\n')
     assert normalized.count(prefs) == 1 and b'localStorage' not in normalized.replace(prefs, b'')
-    assert all(text in page for text in [b'Remember sign-in', b'Use saved sign-in', b'Forget and disconnect'])
+    assert all(text in page for text in [b'Sign in and save', b'Use saved sign-in', b'Forget and disconnect'])
     assert script.count(b'env.__localStorageShimmed !== true') == 1 and b'compileSaved' not in script
     assert set(archive.namelist()) == {'appinfo.json', 'pebble-js-app.js', 'pebble-js-app.js.map', 'settings.html',
                                       'emery/pebble-app.bin', 'emery/app_resources.pbpack', 'emery/manifest.json'}
