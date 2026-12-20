@@ -132,3 +132,9 @@ Pebble Tool 5.3.0 / SDK 4.44. The SDK linker emits an RWX LOAD warning. `tests/p
 `tests/aisle.c` runs the actual `main.c` callbacks with a host SDK shim and synthetic timers, dictionaries and draw records. It covers mixed categories at all three positions, pending-row exclusion, singleton and multirow alignment, slow replies, 70 ms presses with 630 ms gaps, accidental pairs with 95 ms gaps, held controls, wrong/malformed replies, expiry, replacement, lost delivery, final confirmation and refresh. It does not measure phone latency, verify font metrics or exercise the physical buttons.
 
 References: [Pantry v0.41.0](https://github.com/chenasraf/nextcloud-pantry/tree/v0.41.0), [Android host source](https://github.com/coredevices/mobileapp/tree/aa974e3c254be34e2346d9dd92037bf133f5bde2).
+
+## License
+
+The original code in this revision is licensed under the [GNU General Public License, version 3 only](LICENSE) (`GPL-3.0-only`).
+
+The Pebble SDK JavaScript module `_pkjs_shared_additions.js` bundled in the watch package (Copyright 2024 Google LLC) is licensed separately under [Apache-2.0](docs/Apache-2.0.txt). Keep this notice and the Apache license with the package.

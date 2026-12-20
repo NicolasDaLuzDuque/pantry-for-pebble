@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 // Rows is a bounded, tab-delimited display window. Ref includes the scope:
 // the same short alias in a replacement reader is not the same item.

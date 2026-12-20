@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 'use strict';
 function stop(state) { throw {state:state}; }
 function validate(ok) { if (!ok) stop('invalid'); }
