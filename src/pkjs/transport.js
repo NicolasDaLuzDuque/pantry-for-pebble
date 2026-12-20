@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 "use strict";
 function valid(base) {
   if (typeof base !== 'string' || base.length > 384 || base.slice(0,8) !== 'https://') return false;

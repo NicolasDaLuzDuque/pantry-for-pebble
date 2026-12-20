@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 "use strict";
 var env = typeof globalThis !== 'undefined' ? globalThis : (typeof window !== 'undefined' ? window : {});
 function report(page) {

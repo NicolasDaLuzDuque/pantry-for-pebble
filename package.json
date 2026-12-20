@@ -1,6 +1,7 @@
 {
   "name": "pantry-for-pebble",
   "version": "0.8.3",
+  "license": "GPL-3.0-only",
   "private": true,
   "author": "Pantry for Pebble contributors",
   "scripts": {
