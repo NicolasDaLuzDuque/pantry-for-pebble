@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 "use strict";
 // In-memory read port: no browser APIs required on Emery.
 module.exports = function fixture(preset,nextToken) {
