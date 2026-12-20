@@ -1,4 +1,4 @@
-'use strict';
+'use strict'; // SPDX-License-Identifier: GPL-3.0-only
 var transport = require('./transport');
 var key = 'pantry.saved.v1';
 // A single readable preferences record, NOT a vault. Never serialize a
