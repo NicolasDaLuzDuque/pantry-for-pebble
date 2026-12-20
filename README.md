@@ -144,3 +144,9 @@ Reference: [Android host source](https://github.com/coredevices/mobileapp/tree/a
 [^7]: https://raw.githubusercontent.com/chenasraf/nextcloud-pantry/v0.39.0/lib/Capabilities.php
 [^8]: https://raw.githubusercontent.com/chenasraf/nextcloud-pantry/v0.38.0/lib/Service/RestockService.php
 [^14]: https://raw.githubusercontent.com/chenasraf/nextcloud-pantry/v0.38.0/lib/Service/ChecklistService.php
+
+## License
+
+The original code in this revision is licensed under the [GNU General Public License, version 3 only](LICENSE) (`GPL-3.0-only`).
+
+The Pebble SDK JavaScript module `_pkjs_shared_additions.js` bundled in the watch package (Copyright 2024 Google LLC) is licensed separately under [Apache-2.0](docs/Apache-2.0.txt). Keep this notice and the Apache license with the package.
