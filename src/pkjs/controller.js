@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 "use strict";
 var transport = require('./transport');
 var client = require('./client');
