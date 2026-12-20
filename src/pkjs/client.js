@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 "use strict";
 var model = require('./model');
 var api = '/ocs/v2.php/apps/pantry/api';
