@@ -25,34 +25,140 @@ static struct {
 } undo_pick;
 static void guard_select(void);
 
+enum { AISLE_TOP = 22, HEADING_HEIGHT = 22, AISLE_BOTTOM = 188 };
+typedef struct {
+  int ids[3], y[3], count, height;
+  bool heading[3];
+} AisleView;
+static AisleView aisle_view(void) {
+  AisleView view={0};
+  view.count=visible(view.ids);
+  int headings=0;
+  for (int i=0;i<view.count;i++) {
+    view.heading[i]=!i || !same_run(view.ids[i-1],view.ids[i]);
+    headings+=view.heading[i];
+  }
+  // Keep the row size for a given layout even if fewer than three rows remain.
+  view.height=(AISLE_BOTTOM-AISLE_TOP-HEADING_HEIGHT*headings)/3;
+  int y=AISLE_TOP;
+  for (int i=0;i<view.count;i++) {
+    if (view.heading[i]) y+=HEADING_HEIGHT;
+    view.y[i]=y;
+    y+=view.height;
+  }
+  return view;
+}
+
 // Positions change synchronously; the short animation is presentation only.
-static struct { AppTimer *timer; int bar,scroll,frame; } slide;
+enum { SLIDE_STEPS = 5, SLIDE_MS = 24 };
+static struct {
+  AppTimer *timer;
+  AisleView before,after;
+  int from,to,phase,direction,scroll;
+  bool mixed,paged;
+} slide;
+// Old paging rows are only used to verify continuity, then to paint the
+// departing row if it isn't in the accepted cache. They never confer authority.
+static Row page_rows[3];
 static void settle(void) {
   if (slide.timer) app_timer_cancel(slide.timer);
   memset(&slide,0,sizeof slide);
 }
 static void frame(void *ctx) {
   slide.timer=NULL;
-  if (++slide.frame<5) slide.timer=app_timer_register(24,frame,NULL);
+  slide.phase+=slide.direction;
+  if (slide.phase==SLIDE_STEPS && slide.paged && slide.scroll && focus()!=slide.to) {
+    // Finish the cache scroll first, then move its band to the retargeted
+    // row without briefly painting the original destination as selected.
+    slide.before=slide.after;
+    slide.from=slide.to;
+    slide.to=focus();
+    slide.scroll=slide.phase=0;
+    slide.timer=app_timer_register(SLIDE_MS,frame,NULL);
+  } else if (slide.phase>0 && slide.phase<SLIDE_STEPS) {
+    slide.timer=app_timer_register(SLIDE_MS,frame,NULL);
+  }
   if (!slide.timer) settle();
   layer_mark_dirty(layer);
 }
-static int offset(int distance) { return distance*(5-slide.frame)/5; }
-static void move_focus(int next,int step) {
-  settle();
-  int ids[3], n=visible(ids), from=0, to=-1;
-  for (int i=0;i<n;i++) {
-    if (ids[i]==focus()) from=i;
-    if (ids[i]==next) to=i;
-  }
-  if (to>=0) slide.bar=(from-to)*44;
-  else if (n==3 && ((step>0 && next>ids[2]) || (step<0 && next<ids[0]))) {
-    aisle.top=step>0 ? ids[1] : next;
-    slide.scroll=step*44;
-  } else aisle.top=-1;
-  aisle.pos=next;
-  painted=false;
+static int tween(int before,int after) {
+  return (before*(SLIDE_STEPS-slide.phase)+after*slide.phase)/SLIDE_STEPS;
+}
+static int view_index(const AisleView *view,int id) {
+  for (int i=0;i<view->count;i++) if (view->ids[i]==id) return i;
+  return -1;
+}
+static void start_slide(int from,int to) {
+  slide.from=from;
+  slide.to=to;
+  slide.direction=1;
   frame(NULL);
+}
+static void move_focus(int next,int step) {
+  if (slide.timer) {
+    if (slide.before.ids[0]<0 || slide.before.ids[slide.before.count-1]<0) {
+      // The departing row is paint-only. Retarget either cached endpoint,
+      // but keep scrolling into the already validated viewport.
+      if (next==slide.from || next==slide.to) {
+        aisle.pos=next;
+        painted=false;
+        return;
+      }
+    } else if (next==(slide.direction>0 ? slide.from : slide.to)) {
+      // Reuse the current frame and retrace the same path without a jump.
+      slide.direction=-slide.direction;
+      const AisleView *target=slide.direction>0 ? &slide.after : &slide.before;
+      aisle.top=target->ids[0];
+      aisle.pos=next;
+      painted=false;
+      return;
+    }
+  }
+  settle();
+  AisleView before=aisle_view();
+  int prev=focus(), from=view_index(&before,prev), to=view_index(&before,next);
+  bool forward=step>0;
+  bool scroll=to<0 && before.count==3 && (forward ? next>before.ids[2] : next<before.ids[0]);
+  if (to<0) aisle.top=scroll ? (forward ? before.ids[1] : next) : -1;
+  aisle.pos=next;
+  if (to>=0 && from>=0 && to-from==step) {
+    slide.before=slide.after=before;
+  } else if (scroll && from==(forward ? 2 : 0)) {
+    AisleView after=aisle_view();
+    if (after.count==3 && (forward ? after.ids[0]==before.ids[1] && after.ids[1]==before.ids[2] && after.ids[2]==next :
+        after.ids[1]==before.ids[0] && after.ids[2]==before.ids[1] && after.ids[0]==next)) {
+      slide.before=before;
+      slide.after=after;
+      slide.scroll=step;
+      slide.mixed=forward ? !same_run(before.ids[0],after.ids[2]) : !same_run(after.ids[0],before.ids[2]);
+    }
+  }
+  painted=false;
+  if (slide.before.count) start_slide(prev,next);
+}
+static void animate_page_step(AisleView before,int step) {
+  int outgoing=step>0 ? 0 : 2;
+  int start=step>0 ? focus()-2 : focus();
+  if (start<0 || start+2>=aisle.count) return;
+  for (int i=0;i<3;i++) {
+    int expected=start+i-step;
+    if (i==outgoing && (expected<0 || expected>=aisle.count)) {
+      // If the ref actually survived elsewhere in the new cache, it moved.
+      for (int j=0;j<aisle.count;j++) if (!strcmp(page_rows[i].ref,aisle.rows[j].ref)) return;
+      before.ids[i]=-1;
+    } else {
+      int id=locate(&page_rows[i]);
+      if (id!=expected) return;
+      if (i && before.ids[i-1]>=0 && before.heading[i]!=!aisle.rows[id].join) return;
+      before.ids[i]=id;
+    }
+  }
+  aisle.top=start;
+  slide.before=before;
+  slide.after=aisle_view();
+  slide.scroll=step;
+  slide.paged=true;
+  start_slide(before.ids[step>0 ? 2 : 0],focus());
 }
 
 static void line(GContext *ctx, int y, int h, const char *text, const char *font, GColor color) {
@@ -111,44 +217,117 @@ static void draw_update(GContext *ctx) {
   line(ctx,186,22,update_note,font,GColorBlack);
   line(ctx,205,22,update_detail,font,GColorBlack);
 }
+static void draw_heading(GContext *ctx,int y,const char *label,bool view_only) {
+  const char *font=FONT_KEY_GOTHIC_18_BOLD;
+  int right=view_only ? 106 : 195;
+  cell(ctx,5,y,right-5,HEADING_HEIGHT,label,font,GColorCyan,false);
+  int x=13+text_width(label,font);
+  if (x<right) {
+    graphics_context_set_fill_color(ctx,GColorCyan);
+    graphics_fill_rect(ctx,GRect(x,y+12,right-x,1),0,GCornerNone);
+  }
+}
+static void draw_product(GContext *ctx,int y,int h,const Row *row,bool active) {
+  const char *small=FONT_KEY_GOTHIC_18_BOLD, *font=FONT_KEY_GOTHIC_24_BOLD;
+  const char *wrap_font=h<38 ? FONT_KEY_GOTHIC_14_BOLD : small;
+  const int left=14, right=195;
+  int qty_width=0, measured=0;
+  if (row->qty[0]) {
+    measured=text_width(row->qty,small);
+    qty_width=measured>58 ? 60 : measured+2;
+  }
+  int name_width=right-left-(qty_width ? qty_width+4 : 0), box=32;
+  if (text_width(row->title,font)>name_width) {
+    bool wrap=text_width(row->title,small)>name_width;
+    font=wrap ? wrap_font : small;
+    box=wrap ? h-1 : 23;
+  }
+  cell(ctx,left,y+(h-box)/2,name_width,box,row->title,font,active ? GColorBlack : GColorWhite,false);
+  if (qty_width) {
+    bool wrap=measured>qty_width;
+    box=wrap ? h-1 : 23;
+    cell(ctx,right-qty_width,y+(h-box)/2,qty_width,box,row->qty,wrap ? wrap_font : small,
+         active ? GColorDarkGreen : GColorWhite,true);
+  }
+}
+// Positions just outside either endpoint extend that view's row rhythm.
+static int scroll_y(const AisleView *view,int slot,bool edge_heading) {
+  int gap=edge_heading ? HEADING_HEIGHT : 0;
+  if (slot<0) return view->y[0]-view->height-gap;
+  if (slot>=3) return view->y[2]+view->height+gap;
+  return view->y[slot];
+}
+static const Row *scroll_row(int id) {
+  return id>=0 ? &aisle.rows[id] : &page_rows[slide.scroll>0 ? 0 : 2];
+}
+static void draw_scroll(GContext *ctx) {
+  const AisleView *a=&slide.before, *b=&slide.after;
+  bool forward=slide.scroll>0;
+  const AisleView *left=forward ? a : b, *right=forward ? b : a;
+  int headings[4], starts[4], n=0;
+  int height=tween(a->height,b->height);
+  int bar=tween(a->y[forward ? 2 : 0],b->y[forward ? 2 : 0]);
+  band(ctx,bar,height,GColorDarkGray);
+  for (int i=0;i<4;i++) {
+    int from=i-!forward, to=i-forward;
+    int id=i<3 ? left->ids[i] : right->ids[2];
+    int y=tween(scroll_y(a,from,forward ? right->heading[2] : left->heading[1]),
+                scroll_y(b,to,forward ? left->heading[1] : right->heading[2]));
+    if (i<3 ? left->heading[i] : right->heading[2]) {
+      starts[n]=id;
+      headings[n++]=y-HEADING_HEIGHT;
+    }
+    if (y<AISLE_BOTTOM && y+height>AISLE_TOP)
+      draw_product(ctx,y,height,scroll_row(id),false);
+  }
+  // Pin the first visible run; the next heading pushes it out as it arrives.
+  for (int i=0;i<n;i++) {
+    int hy=headings[i]<AISLE_TOP ? AISLE_TOP : headings[i];
+    if (i+1<n && hy>headings[i+1]-HEADING_HEIGHT) hy=headings[i+1]-HEADING_HEIGHT;
+    if (hy+HEADING_HEIGHT<=AISLE_TOP || hy>=AISLE_BOTTOM) continue;
+    band(ctx,hy,HEADING_HEIGHT,GColorBlack);
+    draw_heading(ctx,hy,scroll_row(starts[i])->group,!ui.edit && hy<AISLE_TOP+HEADING_HEIGHT);
+  }
+}
+static void draw_glide(GContext *ctx,const AisleView *view,int from,int to) {
+  int first=from<to ? from : to, last=from<to ? to : from;
+  int h=view->height;
+  // Transfer a full product-height band without painting the heading gap.
+  int split=tween(from==first ? 0 : h,to==first ? 0 : h);
+  if (split<h) band(ctx,view->y[first]+split,h-split,GColorDarkGray);
+  if (split>0) band(ctx,view->y[last],split,GColorDarkGray);
+}
 static void draw_aisle(GContext *ctx) {
   const char *small=FONT_KEY_GOTHIC_18_BOLD, *medium=FONT_KEY_GOTHIC_24_BOLD;
-  int indices[3], n=visible(indices);
-  int bar=0, shift=offset(slide.scroll);
-  if (abs(offset(slide.bar))>21 || abs(shift)>21) painted=false;
-  for (int i=0;i<n;i++) {
-    band(ctx,53+44*i+shift,1,GColorDarkGray);
-    if (indices[i]==focus()) bar=53+44*i+offset(slide.bar);
-  }
-  if (n) band(ctx,bar,44,GColorWhite);
-  for (int i=0;i<n;i++) {
-    Row *r=&aisle.rows[indices[i]];
-    int y=53+44*i+shift;
-    bool active=abs(y-bar)<22;
-    int w=r->qty[0]?128:190;
-    if (!same_run(indices[i],focus())) {
-      cell(ctx,5,y,w,22,r->title,small,active?GColorBlack:GColorWhite,false);
-      cell(ctx,5,y+22,w,22,r->group,small,active?GColorDarkGreen:GColorCyan,false);
-    } else {
-      bool wide=text_width(r->title,medium)>w;
-      cell(ctx,5,y+(wide?0:6),w,wide?43:31,r->title,wide?small:medium,active?GColorBlack:GColorWhite,false);
+  AisleView view=aisle_view();
+  int n=view.count, h=view.height, selected=view_index(&view,focus());
+  bool moving=slide.timer!=NULL;
+  int progress=slide.direction>0 ? slide.phase : SLIDE_STEPS-slide.phase;
+  // With changing heading geometry the destination can remain partly masked
+  // until the final frame. Do not arm Select early in these scrolls.
+  if (moving && (slide.mixed || slide.paged || 2*progress<SLIDE_STEPS)) painted=false;
+  if (slide.scroll) draw_scroll(ctx);
+  else {
+    if (moving) draw_glide(ctx,&view,view_index(&view,slide.from),view_index(&view,slide.to));
+    for (int i=0;i<n;i++) {
+      if (!moving && i==selected) band(ctx,view.y[i],h,GColorWhite);
+      else if (!moving && !view.heading[i]) band(ctx,view.y[i],1,GColorDarkGray);
+      // White text stays readable even when the dark bar bisects a glyph.
+      draw_product(ctx,view.y[i],h,&aisle.rows[view.ids[i]],!moving && i==selected);
     }
-    if (r->qty[0]) {
-      bool wrap=text_width(r->qty,small)>60;
-      cell(ctx,135,y+(wrap?0:10),60,wrap?43:22,r->qty,small,active?GColorDarkGreen:GColorWhite,true);
-    }
+    for (int i=1;i<n;i++) if (view.heading[i])
+      draw_heading(ctx,view.y[i]-HEADING_HEIGHT,aisle.rows[view.ids[i]].group,false);
+    draw_heading(ctx,AISLE_TOP,n ? aisle.rows[view.ids[0]].group : "Finishing...",!ui.edit);
   }
-  // Mask any scrolling text that passes the list bounds.
-  band(ctx,0,53,GColorBlack);
-  band(ctx,185,43,GColorBlack);
+  band(ctx,0,AISLE_TOP,GColorBlack);
+  band(ctx,AISLE_BOTTOM,228-AISLE_BOTTOM,GColorBlack);
   char position[32];
   if (is("cart")) snprintf(position,sizeof position,"Cart %lu/%lu",
     (unsigned long)((aisle.cart_start+focus())%aisle.total+1),(unsigned long)aisle.total);
   cell(ctx,5,0,94,22,is("cart") ? aisle.rows[focus()].store : card.store,small,GColorYellow,false);
   cell(ctx,100,0,95,22,is("cart") ? position : card.progress,small,GColorYellow,true);
-  cell(ctx,5,22,ui.edit ? 190 : 101,28,n ? aisle.rows[focus()].group : "Finishing...",medium,GColorCyan,false);
   if (!n) line(ctx,93,66,"Waiting for cart...",medium,GColorWhite);
-  if (!ui.edit) cell(ctx,107,27,88,22,"View only",small,GColorWhite,true);
+  if (!ui.edit) cell(ctx,107,AISLE_TOP,88,22,"View only",small,GColorWhite,true);
   if (waiting) {
     char banner[60], count[20];
     snprintf(banner,sizeof banner,is("cart") ? "Returning %s" : "Adding %s",pending_rows[waiting-1].title);
@@ -589,6 +768,21 @@ static void receive(DictionaryIterator *it, void *ctx) {
     stop("unknown"); return;
   }
   Row cursor;
+  AisleView page_before={0};
+  int page_step=0;
+  uint32_t page_total=0,page_collected=0,cart_ordinal=0;
+  if (seq==ui.seq && paging() && !waiting && edit==ui.edit && !strcmp(state,ui.state) &&
+      (cart() || !strcmp(card.store,field(it,MESSAGE_KEY_Store)))) {
+    page_step=!strcmp(ui.request,"next") ? 1 : -1;
+    page_before=aisle_view();
+    if (page_before.count!=3 || page_before.ids[page_step>0 ? 2 : 0]!=focus()) page_step=0;
+    else {
+      page_total=aisle.total;
+      page_collected=aisle.collected;
+      if (cart()) cart_ordinal=(aisle.cart_start+focus())%page_total+1;
+      for (int i=0;i<3;i++) page_rows[i]=aisle.rows[page_before.ids[i]];
+    }
+  }
   bool keep=waiting && waiting<aisle.count;
   bool preserve=keep || undo_pick.phase==ASK;
   bool armed=preserve && ui.held && ui.armed;
@@ -715,6 +909,11 @@ static void receive(DictionaryIterator *it, void *ctx) {
     if (!feedback_timer) dismiss();
   }
   if (edit && (list_page() || *field(it,MESSAGE_KEY_Undo)) && !ui.token[0]) stop("invalid");
+  else if (page_step && aisle.total==page_total && aisle.collected==page_collected &&
+           (!cart() || (page_step>0 ? cart_ordinal<page_total : cart_ordinal>1))) {
+    if (cart() && (aisle.cart_start+focus())%page_total+1!=cart_ordinal+page_step) return;
+    animate_page_step(page_before,page_step);
+  }
 }
 static void out_failed(DictionaryIterator *it, AppMessageResult reason, void *ctx) {
   if (ui.request && number(it, MESSAGE_KEY_Seq) == ui.seq) lost("lost",true);

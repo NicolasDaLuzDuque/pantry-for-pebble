@@ -41,7 +41,7 @@ with ZipFile(pbw) as archive:
     assert len(menu) == 1 and menu[0]['type'] == 'bitmap'
     source_icon = (Path('resources') / menu[0]['file']).read_bytes()
     assert source_icon.startswith(png) and unpack_from('>II', source_icon, 16) == (25, 25)
-    assert info['versionLabel'] == '0.8.7', f"Expected 0.8.7 PBW, got {info['versionLabel']}"
+    assert info['versionLabel'] == '0.8.8', f"Expected 0.8.8 PBW, got {info['versionLabel']}"
     assert all(t in binary for t in (b'Refreshing...', b'Checking access...'))
     assert all(text in binary for text in [b'approve',b'cancel',b'Compare code',b'Back: cancel',b'approveCart',b'Add, return and undo',b'Select: approve',b'Adding...',b'Undoing...',b'Verify cart'])
     assert all(text in binary for text in [b'launch',b'Update sign-in?',b'No saved login',b'Saved login invalid',b'Storage unavailable'])

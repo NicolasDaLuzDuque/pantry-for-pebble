@@ -25,6 +25,8 @@ static void show(void){receive(&in,NULL);paint();}
 #define B "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 #define C "cccccccccccccccccccccccccccccccc"
 #define D "dddddddddddddddddddddddddddddddd"
+#define LONG "Whole grain sourdough bread with toasted..."
+#define AMOUNT "500 g (large loaf)"
 static void start(bool shortTTL){
   advance(800);sync_now();page("Pear","3","trip\t0\t4" ALL,"1/5 here");
   STR(Hint,"EDIT");STR(Action,A);if(shortTTL)NUM(Token,60);
@@ -38,6 +40,38 @@ static void ack(const char *token,const char *name,const char *ref,bool shortTTL
 }
 static void first(bool shortTTL){page("Lime","2","trip\t0\t3" NEXT,"2/5 here");ack(B,"Pear","trip:00000001",shortTTL);}
 static void burst(bool shortTTL){start(shortTTL);click("select");advance(630);click("select");advance(630);click("select");}
+static int label_count(const char *text){
+  int n=0;
+  for(int i=0;i<nlabels;i++) if(!strcmp(labels[i].text,text)) n++;
+  return n;
+}
+static int pinned_heading(const char *group){
+  for(int i=0;i<nlabels;i++) if(labels[i].rect.y==22 && labels[i].color==GColorCyan && !strcmp(labels[i].text,group)) {
+    CHECK(labels[i].bg==GColorBlack);
+    return i;
+  }
+  CHECK(!"first visible aisle must be pinned under the store");
+  return -1;
+}
+static void heading_before(int heading,int title){
+  CHECK(heading>=0 && title>=0 && labels[heading].color==GColorCyan && labels[heading].bg==GColorBlack);
+  CHECK(labels[heading].rect.y+labels[heading].rect.h<=labels[title].rect.y);
+  CHECK(labels[heading].rect.x<labels[title].rect.x);
+}
+static void juice_cheese(void){
+  sync_now();page("Gouda en tranches","",
+    "trip\t1\t3\nb00000001\tFruit juice\tPineapple juice\t"
+    "\nb00000002\tCheese\tGouda en tranches\t\nc00000003\tCheese\tParmesan cheese\t","3/6 here");
+  STR(Store,"Colruyt");STR(Group,"Cheese");STR(Hint,"EDIT");STR(Action,A);show();
+  CHECK(active("Gouda en tranches") && label("Select to add")>=0 && label("3/6 here")>=0);
+  int juice=label("Pineapple juice"), gouda=label("Gouda en tranches"), parmesan=label("Parmesan cheese");
+  int fruit=pinned_heading("Fruit juice"), cheese=label("Cheese");
+  CHECK(labels[label("Colruyt")].rect.y+labels[label("Colruyt")].rect.h<=labels[fruit].rect.y);
+  heading_before(fruit,juice);heading_before(cheese,gouda);
+  CHECK(labels[juice].rect.y+labels[juice].rect.h<=labels[cheese].rect.y);
+  CHECK(parmesan>gouda && labels[parmesan].rect.y>labels[gouda].rect.y);
+  CHECK(label_count("Fruit juice")==1 && label_count("Cheese")==1);
+}
 static void mixed_trip(void){
   const char *names[]={"Pear","Rice","Soap"}, *qty[]={"3","1 kg","2 bars"};
   const char *groups[]={"Fruit","Grains","Bath"};
@@ -46,19 +80,41 @@ static void mixed_trip(void){
     snprintf(rows,sizeof rows,"trip\t%d\t3" R1 "\nb00000002\tGrains\tRice\t1 kg\nb00000003\tBath\tSoap\t2 bars",pos);
     sync_now();page(names[pos],qty[pos],rows,"0/3 here");STR(Group,groups[pos]);show();
     CHECK(aisle.count==3 && active(names[pos]) && label("0/3 here")>=0);
-    CHECK(label(groups[pos])>=0 && labels[label(groups[pos])].rect.y<53);
+    pinned_heading(groups[0]);
     for(int i=0;i<3;i++) {
       int title=label(names[i]), amount=label(qty[i]);
       CHECK(title>=0 && amount>=0 && active(names[i])==(pos==i));
-      CHECK((labels[title].rect.y-53)/44==i && (labels[amount].rect.y-53)/44==i);
       int group=label(groups[i]);
-      CHECK(group>=0 && labels[group].color==GColorCyan);
-      if(i!=pos) {
-        CHECK(labels[group].rect.y>=labels[title].rect.y+labels[title].rect.h);
-        CHECK(labels[group].rect.y+labels[group].rect.h<=53+44*(i+1));
-      }
+      int next=i==2 ? -1 : label(groups[i+1]);
+      CHECK(i==2 || next>=0);
+      int bottom=i==2 ? 188 : labels[next].rect.y;
+      heading_before(group,title);heading_before(group,amount);
+      CHECK(labels[title].rect.y+labels[title].rect.h<=bottom);
+      CHECK(labels[amount].rect.y+labels[amount].rect.h<=bottom);
+      CHECK(label_count(groups[i])==1);
     }
   }
+}
+static void compact_text(void){
+  #define LONG_GROUP "Bread and pastries with very long labels"
+  sync_now();page(LONG,AMOUNT,"trip\t1\t3"
+    "\nb00000001\tFruit\tFresh clementines\t3\nb00000002\t" LONG_GROUP "\t" LONG "\t" AMOUNT
+    "\nb00000003\tBath\tSoap\t2 bars","0/3 here");STR(Group,LONG_GROUP);show();
+  int fresh=label("Fresh clementines"), name=label(LONG), amount=label(AMOUNT), small_qty=label("3");
+  CHECK(active(LONG) && fresh>=0 && amount>=0 && small_qty>=0 && label("View only")>=0);
+  int fruit=pinned_heading("Fruit"), view_tag=label("View only"), bath=label("Bath");
+  CHECK(labels[fruit].rect.x+labels[fruit].rect.w<=labels[view_tag].rect.x);
+  CHECK(labels[fresh].rect.w>labels[name].rect.w); // A small quantity gives the long name more room.
+  CHECK(labels[small_qty].rect.x+labels[small_qty].rect.w==labels[amount].rect.x+labels[amount].rect.w);
+  CHECK(labels[name].align==GTextAlignmentLeft && labels[amount].align==GTextAlignmentRight);
+  CHECK(labels[name].rect.x+labels[name].rect.w<=labels[amount].rect.x);
+  CHECK(!strcmp(labels[name].font,FONT_KEY_GOTHIC_14_BOLD) && !strcmp(labels[amount].font,FONT_KEY_GOTHIC_14_BOLD));
+  CHECK(labels[name].rect.h>=28 && labels[amount].rect.h>=28);
+  heading_before(label(LONG_GROUP),name);heading_before(label(LONG_GROUP),amount);
+  heading_before(bath,label("Soap"));
+  CHECK(labels[name].rect.y+labels[name].rect.h<=labels[bath].rect.y);
+  CHECK(labels[amount].rect.y+labels[amount].rect.h<=labels[bath].rect.y);
+  advance(800);click("select");CHECK(SENT(Op,"sync") && SENT(Ref,""));
 }
 static void consistent_rows(void){
   const char *names[]={"Salt","Little green peas","White chili flakes","Crème de citron"};
@@ -68,8 +124,8 @@ static void consistent_rows(void){
     snprintf(rows,sizeof rows,"trip\t0\t%d\nb00000001\tFruit\t%s\t%s",count,names[i],count==1?"":R2 R3);
     sync_now();page(names[i],"",rows,count==1?"2/3 here":"0/3 here");show();
     int title=label(names[i]);CHECK(active(names[i]));
-    CHECK(labels[title].align==GTextAlignmentLeft && labels[title].rect.x==5);
-    CHECK(paper[53]==GColorWhite && paper[96]==GColorWhite && paper[97]!=GColorWhite);
+    CHECK(labels[title].align==GTextAlignmentLeft && labels[title].rect.x==14);
+    CHECK(paper[43]==GColorBlack && paper[44]==GColorWhite && paper[91]==GColorWhite && paper[92]!=GColorWhite);
     if(!font){font=labels[title].font;baseline=labels[title].rect.y;}
     CHECK(!strcmp(labels[title].font,font) && labels[title].rect.y==baseline);
     CHECK((label("Lime")>=0)==(count==3));
@@ -93,18 +149,383 @@ static void skip_pending(bool shortTTL){
   CHECK(active("Lime") && label("2/5 here")>=0 && sends==2 && buzzes==2 && !ui.request);
   back(NULL,NULL);paint();CHECK(active("Undo Berry"));click("select");CHECK(SENT(Op,"undo") && SENT(Token,C));
 }
+static void hidden_join(void){
+  #define APPLE "\nc00000004\tFruit\tApple\t"
+  for(int brk=0;brk<=1;brk++){
+    char rows[200];
+    advance(800);sync_now();sends=buzzes=0;
+    snprintf(rows,sizeof rows,"trip\t1\t4" R1 "\n%c00000002\tFruit\tLime\t2" R3 APPLE,brk ? 'b' : 'c');
+    page("Lime","2",rows,"0/4 here");STR(Hint,"EDIT");STR(Action,A);show();
+    click("select");
+    CHECK(active("Berry") && label("Pear")>=0 && label("Apple")>=0 && label("Lime")==-1);
+    CHECK(label("Adding Lime")>=0 && label("1 pending")>=0 && sends==1 && SENT(Ref,"trip:00000002"));
+    int first=pinned_heading("Fruit");
+    CHECK(label_count("Fruit")==1+brk);
+    if(brk) for(int i=0;i<nlabels;i++) if(i!=first && !strcmp(labels[i].text,"Fruit")){
+      heading_before(i,label("Berry"));
+      CHECK(labels[label("Pear")].rect.y+labels[label("Pear")].rect.h<=labels[i].rect.y);
+    }
+    snprintf(rows,sizeof rows,"trip\t1\t3" R1 "\n%c00000003\tFruit\tBerry\t1 kg" APPLE,brk ? 'b' : 'c');
+    page("Berry","1 kg",rows,"1/4 here");ack(B,"Lime","trip:00000002",false);show();
+    CHECK(active("Berry") && label("Got Lime")>=0 && label_count("Fruit")==1+brk && buzzes==1);
+  }
+}
 static void moving_list(void){
-  five(false);click("down");advance(36);paint();
-  CHECK(!sends && !ui.request && paper[53]!=GColorWhite && paper[90]==GColorWhite && paper[100]==GColorWhite);
+  five(false);int lime_y=labels[label("Lime")].rect.y;
+  click("down");advance(36);paint();
+  CHECK(!sends && !ui.request && paper[44]==GColorBlack && paper[90]==GColorDarkGray && paper[100]==GColorDarkGray);
   CHECK(label("Pear")>=0 && label("Berry")>=0 && label("Bun")==-1);
-  advance(130);paint();CHECK(active("Lime") && labels[label("Lime")].rect.y==103);
+  advance(130);paint();CHECK(active("Lime") && labels[label("Lime")].rect.y==lime_y);
   move_key("down");CHECK(active("Berry") && label("Pear")>=0);
-  click("down");advance(40);paint();
-  CHECK(label("Lime")>=0 && labels[label("Lime")].rect.y>59 && labels[label("Lime")].rect.y<103);
-  advance(140);paint();CHECK(active("Bun") && label("Lime")>=0 && label("Milk")==-1);
+  click("down");
+  for(int f=0;f<=4;f++) {
+    CHECK(label("Lime")>=0 && label("Milk")==-1);
+    int bread=label("Bread"), bun=label("Bun");
+    if(bread>=0) {
+      int y=labels[bread].rect.y;
+      for(int p=y;p<y+labels[bread].rect.h && p<188;p++) CHECK(paper[p]==GColorBlack);
+      if(bun>=0) heading_before(bread,bun);
+    }
+    if(f<4) CHECK(!painted);
+    else CHECK(active("Bun"));
+    pinned_heading("Fruit");
+    advance(24);paint();
+  }
   move_key("up");CHECK(active("Berry") && label("Lime")>=0 && label("Bun")>=0 && !sends);
   move_key("down");move_key("down");CHECK(active("Milk") && label("Berry")>=0 && !sends);
   move_key("down");CHECK(active("Pear") && label("Berry")>=0 && !sends);
+}
+static void check_sticky_step(char *dir,const char *moving,const char *selected,const char *outgoing){
+  CHECK(label(moving)>=0 && label(outgoing)>=0);
+  int last_y=labels[label(moving)].rect.y, sign=!strcmp(dir,"down") ? -1 : 1;
+  click(dir);
+  CHECK(label(outgoing)>=0); // Keep the outgoing row until it leaves the viewport.
+  for(int f=0;f<=4;f++) {
+    int h=pinned_heading("Fruit"), y=labels[h].rect.y;
+    CHECK(label_count("Fruit")==1 && label("Bread")==-1);
+    for(int p=y;p<y+labels[h].rect.h;p++) CHECK(paper[p]==GColorBlack);
+    int item=label(moving);
+    CHECK(item>=0 && (labels[item].rect.y-last_y)*sign>0);
+    last_y=labels[item].rect.y;
+    if(f<4){advance(24);paint();}
+  }
+  CHECK(active(selected) && label(outgoing)==-1 && !sends);
+}
+static void sticky_movement(void){
+  sync_now();sends=0;page("Pear","3","trip\t0\t8" R1 R2 R3
+    "\nc00000004\tFruit\tApple\t\nc00000005\tFruit\tQuince\t"
+    "\nb00000006\tBread\tBun\t\nc00000007\tBread\tToast\t\nc00000008\tBread\tLoaf\t","0/8 here");
+  STR(Hint,"EDIT");STR(Action,A);show();
+  move_key("down");move_key("down");CHECK(active("Berry"));
+  check_sticky_step("down","Lime","Apple","Pear");
+  check_sticky_step("down","Berry","Quince","Lime");
+  move_key("up");move_key("up");CHECK(active("Berry"));
+  check_sticky_step("up","Apple","Lime","Quince");
+  check_sticky_step("up","Berry","Pear","Apple");
+
+  for(int i=0;i<4;i++) move_key("down");
+  move_key("down");CHECK(active("Bun"));pinned_heading("Fruit");
+  move_key("down");CHECK(active("Toast"));pinned_heading("Fruit");
+  move_key("down");CHECK(active("Loaf"));pinned_heading("Bread");
+  move_key("up");move_key("up");CHECK(active("Bun"));pinned_heading("Bread");
+  move_key("up");CHECK(active("Quince") && !sends);pinned_heading("Fruit");
+}
+static void contrast_trip(void){
+  sync_now();sends=0;page(LONG,AMOUNT,"trip\t0\t5\nb00000001\tFruit\t" LONG "\t" AMOUNT
+    "\nc00000002\tFruit\tFresh fruit packed for a long journey\t4 extra large bags"
+    R3 "\nc00000004\tFruit\tClementines for the whole family\t750 g (family pack)"
+    "\nc00000005\tFruit\tQuince\t2","0/5 here");
+  STR(Hint,"EDIT");STR(Action,A);show();
+  CHECK(active(LONG) && labels[label(AMOUNT)].color==GColorDarkGreen);
+  CHECK(labels[label(LONG)].rect.h>=40 && labels[label(AMOUNT)].rect.h>=40);
+}
+static void check_motion_contrast(char *dir,const char *selected,const char *qty,bool scrolling){
+  click(dir);
+  int last_y=0, sign=!strcmp(dir,"down") ? 1 : -1;
+  for(int f=0;f<4;f++) {
+    pinned_heading("Fruit");
+    int low_names=0, low_qty=0, wrapped_names=0, wrapped_qty=0;
+    // Sample the whole visible text box, not only its top edge (labels[].bg).
+    for(int i=0;i<nlabels;i++) {
+      GRect r=labels[i].rect;
+      bool amount=labels[i].align==GTextAlignmentRight;
+      if(r.x!=14 && !(amount && r.x+r.w==195)) continue;
+      int top=r.y<44 ? 44 : r.y, bottom=r.y+r.h>188 ? 188 : r.y+r.h;
+      if(top>=bottom) continue;
+      if(r.h>=40) { if(amount) wrapped_qty++; else wrapped_names++; }
+      for(int y=top;y<bottom;y++) {
+        bool readable=labels[i].color==GColorWhite ? paper[y]!=GColorWhite : paper[y]==GColorWhite;
+        if(!readable) { if(amount) low_qty++; else low_names++; break; }
+      }
+    }
+    CHECK(wrapped_names>0 && wrapped_qty>0);
+    if(low_names || low_qty) fprintf(stderr,"Frame %d: low contrast in %d product names and %d quantities\n",f+1,low_names,low_qty);
+    CHECK(!low_names && !low_qty);
+    int bar=44;
+    while(bar<188 && paper[bar]!=GColorDarkGray) bar++;
+    CHECK(bar+1<188 && paper[bar+1]==GColorDarkGray);
+    int item=label(selected);
+    CHECK(item>=0);
+    int y=scrolling ? labels[item].rect.y : bar;
+    CHECK(!f || (y-last_y)*sign*(scrolling ? -1 : 1)>0);
+    last_y=y;
+    CHECK(painted==(f>=2));
+    advance(24);paint();
+  }
+  CHECK(active(selected) && label(qty)>=0 && !sends);
+  CHECK(labels[label(qty)].bg==GColorWhite && labels[label(qty)].color==GColorDarkGreen);
+}
+static void glide_contrast(void){
+  contrast_trip();
+  check_motion_contrast("down","Fresh fruit packed for a long journey","4 extra large bags",false);
+  check_motion_contrast("up",LONG,AMOUNT,false);
+}
+static void scroll_contrast(void){
+  contrast_trip();move_key("down");move_key("down");
+  check_motion_contrast("down","Clementines for the whole family","750 g (family pack)",true);
+  move_key("up");move_key("up");
+  check_motion_contrast("up",LONG,AMOUNT,true);
+}
+static void cross_heading_glide(void){
+  five(false);move_key("down");move_key("down");move_key("down");
+  pinned_heading("Fruit");CHECK(active("Bun"));
+  int bread=label("Bread"), berry=label("Berry"), bun=label("Bun");
+  CHECK(bread>=0 && berry>=0 && bun>=0);
+  int heading_y=labels[bread].rect.y, berry_y=labels[berry].rect.y, bun_y=labels[bun].rect.y;
+  int up_pixels=0, down_pixels=0;
+  click("up");
+  for(int f=0;f<4;f++) {
+    pinned_heading("Fruit");
+    bread=label("Bread");berry=label("Berry");bun=label("Bun");
+    CHECK(bread>=0 && berry>=0 && bun>=0);
+    CHECK(labels[berry].color==GColorWhite && labels[bun].color==GColorWhite);
+    CHECK(labels[bread].rect.y==heading_y && labels[berry].rect.y==berry_y && labels[bun].rect.y==bun_y);
+    CHECK(label_count("Bread")==1 && label_count("Fruit")==1 && !sends);
+    int up=0, down=0;
+    for(int y=44;y<188;y++) {
+      if(y>=heading_y && y<heading_y+labels[bread].rect.h) CHECK(paper[y]==GColorBlack);
+      else if(paper[y]==GColorDarkGray) { if(y<heading_y) up++; else down++; }
+    }
+    CHECK(up>up_pixels && (!f || down<down_pixels) && down>0);
+    up_pixels=up;down_pixels=down;
+    advance(24);paint();
+  }
+  CHECK(active("Berry"));
+}
+static void cross_scroll_page(void){
+  sync_now();sends=0;page("Pear","3","trip\t0\t5" R1
+    "\nb00000002\tBread\tBun\t2\nc00000003\tBread\tToast\t2 slices"
+    "\nb00000004\tDairy\tMilk\t1 L\nb00000005\tBath\tSoap\t2 bars","0/5 here");
+  STR(Hint,"EDIT");STR(Action,A);show();
+  move_key("down");move_key("down");CHECK(active("Toast"));
+}
+static void check_cross_scroll(char *dir,const char *selected,const char *shared,const char *leaving){
+  int last=labels[label(shared)].rect.y, sign=!strcmp(dir,"down") ? -1 : 1;
+  click(dir);
+  for(int f=0;f<4;f++) {
+    CHECK(label_count(shared)==1 && label_count(selected)<=1);
+    CHECK(labels[label(shared)].color==GColorWhite);
+    if(label(selected)>=0) CHECK(labels[label(selected)].color==GColorWhite);
+    else CHECK(f==0); // A later heading may enter before its product.
+    if(!f) CHECK(label_count(leaving)==1);
+    int y=labels[label(shared)].rect.y;
+    CHECK((y-last)*sign>0);
+    last=y;
+    for(int i=0;i<nlabels;i++) if(labels[i].color==GColorCyan) {
+      GRect r=labels[i].rect;
+      for(int p=r.y<22?22:r.y;p<r.y+r.h && p<188;p++) CHECK(paper[p]==GColorBlack);
+    }
+    CHECK(!painted && !sends);
+    advance(24);paint();
+  }
+  CHECK(active(selected) && label(leaving)==-1 && !sends);
+  CHECK((labels[label(shared)].rect.y-last)*sign>0);
+}
+static void cross_aisle_scroll(void){
+  cross_scroll_page();
+  check_cross_scroll("down","Milk","Toast","Pear");pinned_heading("Bread");
+  check_cross_scroll("down","Soap","Milk","Bun");pinned_heading("Bread");
+  move_key("up");move_key("up");CHECK(active("Toast"));
+  check_cross_scroll("up","Bun","Toast","Soap");pinned_heading("Bread");
+  check_cross_scroll("up","Pear","Toast","Milk");pinned_heading("Fruit");
+}
+static void same_aisle_mixed_edges(void){
+  #define JUICE "\nb00000001\tJuice\tPineapple juice\t"
+  #define GOUDA "\n%c00000002\tCheese\tGouda\t"
+  #define PARMESAN "\nc00000003\tCheese\tParmesan\t"
+  #define BRIE "\nc00000004\tCheese\tBrie\t"
+  char rows[250];
+  snprintf(rows,sizeof rows,"trip\t0\t4" JUICE GOUDA PARMESAN BRIE,'b');
+  sync_now();sends=0;page("Pineapple juice","",rows,"0/4 here");STR(Group,"Juice");STR(Hint,"EDIT");STR(Action,A);show();
+  move_key("down");move_key("down");pinned_heading("Juice");CHECK(active("Parmesan"));
+  check_cross_scroll("down","Brie","Parmesan","Pineapple juice");pinned_heading("Cheese");
+  move_key("up");move_key("up");CHECK(active("Gouda"));
+  check_cross_scroll("up","Pineapple juice","Parmesan","Brie");pinned_heading("Juice");
+
+  // Mirror the same-aisle edge: the unrelated heading is at the bottom.
+  sync_now();page("Bread","","trip\t4\t5\nb00000001\tCheese\tEdam\t"
+    "\nc00000002\tCheese\tGouda\t" PARMESAN BRIE "\nb00000005\tBakery\tBread\t","0/5 here");
+  STR(Group,"Bakery");STR(Hint,"EDIT");STR(Action,A);show();move_key("up");move_key("up");
+  CHECK(active("Parmesan") && label("Bread")>=0);
+  check_cross_scroll("up","Gouda","Parmesan","Bread");pinned_heading("Cheese");
+}
+static void cheese_page(int start,int pos,bool cart_view,int fault,uint32_t seq){
+  char rows[600], title[20], qty[8], progress_text[20];
+  const char *scope=fault==3 ? "other" : "trip";
+  int end=snprintf(rows,sizeof rows,"%s%s\t%d\t12",scope,cart_view?"-c":"",pos);
+  for(int i=0;i<8;i++) {
+    int number=(start-1+i)%12+1;
+    int amount=number+(fault==1 && i==0 ? 1 : 0);
+    char tag=(!i || number==1 || (fault==2 && i==1)) ? 'b' : 'c';
+    end+=snprintf(rows+end,sizeof rows-end,"\n%c%08x\tCheese\tCheese %d\t%d%s",
+                  tag,(unsigned)number,number,amount,cart_view?"\tMarket":"");
+  }
+  int chosen=(start-1+pos)%12+1;
+  snprintf(title,sizeof title,"Cheese %d",chosen);snprintf(qty,sizeof qty,"%d",chosen);
+  snprintf(progress_text,sizeof progress_text,cart_view?"Cart %d/12":"0/12 here",fault==5 ? 2 : chosen);
+  page(title,qty,rows,progress_text);STR(Group,"Cheese");STR(Hint,"EDIT");STR(Action,start==7 ? B : A);NUM(Seq,seq);
+  if(cart_view) STR(State,"cart");
+  show();
+}
+static void cache_motion(void){
+  for(int cart_view=0;cart_view<2;cart_view++) {
+    sync_now();sends=0;cheese_page(1,0,cart_view,0,ui.seq);
+    for(int i=1;i<8;i++) move_key("down");
+    CHECK(active("Cheese 8") && label("Cheese 6")>=0 && !sends);
+    int eight=labels[label("Cheese 8")].rect.y;
+    click("down");CHECK(sends==1 && SENT(Op,"next"));
+    CHECK(SENT(Ref,cart_view?"trip-c:00000008":"trip:00000008"));
+    cheese_page(7,2,cart_view,0,ui.seq+1);CHECK(paging() && active("Cheese 8") && sends==1);
+    cheese_page(7,2,cart_view,0,ui.seq);
+    CHECK(label("Cheese 8")>=0 && label("Cheese 9")>=0 && !painted);
+    int y=labels[label("Cheese 8")].rect.y;CHECK(y<eight);
+    advance(24);paint();CHECK(labels[label("Cheese 8")].rect.y<y);
+    click("select");CHECK(sends==1 && !waiting); // A press on an incoming row cannot carry over.
+    advance(96);paint();CHECK(active("Cheese 9") && label("Cheese 7")>=0 && label("Cheese 10")==-1 && sends==1);
+    move_key("up");move_key("up");CHECK(active("Cheese 7"));
+    y=labels[label("Cheese 7")].rect.y;
+    click("up");CHECK(sends==2 && SENT(Op,"prev"));
+    cheese_page(4,2,cart_view,0,ui.seq);
+    CHECK(label("Cheese 7")>=0 && labels[label("Cheese 7")].rect.y>y && !painted);
+    advance(120);paint();CHECK(active("Cheese 6") && label("Cheese 8")>=0 && label("Cheese 9")==-1 && sends==2);
+    move_key("up");move_key("up");CHECK(active("Cheese 4"));
+    click("up");CHECK(sends==3 && SENT(Op,"prev"));
+    cheese_page(1,2,cart_view,0,ui.seq);CHECK(!painted && label("Cheese 4")>=0);
+    advance(120);paint();CHECK(active("Cheese 3") && label("Cheese 5")>=0 && sends==3);
+  }
+  for(int fault=1;fault<=5;fault++) {
+    sync_now();sends=0;cheese_page(1,7,fault==5,0,ui.seq);
+    click("down");CHECK(sends==1 && SENT(Op,"next"));
+    cheese_page(7,2,fault>=4,fault,ui.seq);
+    CHECK(active("Cheese 9") && label("Cheese 8")==-1 && !slide.timer && sends==1);
+  }
+  sync_now();sends=0;cheese_page(5,7,false,0,ui.seq);
+  click("down");CHECK(sends==1 && SENT(Op,"next"));
+  cheese_page(1,0,false,0,ui.seq);
+  CHECK(active("Cheese 1") && label("Cheese 12")==-1 && !slide.timer && sends==1);
+}
+static void quick_key(char *key){down(NULL,key);up(NULL,key);paint();}
+static void page_reversal(void){
+  for(int cart_view=0;cart_view<2;cart_view++) {
+    sync_now();sends=0;cheese_page(1,7,cart_view,0,ui.seq);
+    CHECK(active("Cheese 8") && label("Cheese 6")>=0);
+    quick_key("down");CHECK(sends==1 && SENT(Op,"next"));
+    cheese_page(7,2,cart_view,0,ui.seq);advance(24);paint();
+    int seven=label("Cheese 7"), eight=label("Cheese 8");
+    CHECK(seven>=0 && eight>=0 && !painted);
+    int y7=labels[seven].rect.y, y8=labels[eight].rect.y, before[144];
+    memcpy(before,paper+44,sizeof before);
+
+    // The logical reversal takes effect now; the four-row animation doesn't jump.
+    quick_key("up");
+    CHECK(!strcmp(aisle.rows[focus()].title,"Cheese 8") && sends==1);
+    CHECK(label("Cheese 7")>=0 && label("Cheese 8")>=0);
+    CHECK(labels[label("Cheese 7")].rect.y==y7 && labels[label("Cheese 8")].rect.y==y8);
+    CHECK(!memcmp(before,paper+44,sizeof before) && !painted);
+    quick_key("down");quick_key("up"); // Further quick keys retarget without restarting.
+    CHECK(!memcmp(before,paper+44,sizeof before) && sends==1);
+    quick_key("select");CHECK(sends==1 && !waiting);
+    advance(24);paint();
+    CHECK(label("Cheese 7")>=0 && label("Cheese 8")>=0);
+    CHECK(labels[label("Cheese 7")].rect.y<y7 && labels[label("Cheese 8")].rect.y<y8);
+
+    advance(48);paint();
+    eight=label("Cheese 8");int nine=label("Cheese 9");
+    CHECK(eight>=0 && nine>=0 && !painted);
+    y8=labels[eight].rect.y;
+    int bar=y8;
+    while(bar<188 && paper[bar]!=GColorDarkGray) bar++;
+    CHECK(bar>y8 && bar<=labels[nine].rect.y);
+    quick_key("select");CHECK(sends==1 && !waiting);
+    advance(24);paint();
+    CHECK(label("Cheese 8")>=0 && labels[label("Cheese 8")].rect.y==y8);
+    CHECK(paper[bar-1]==GColorDarkGray);
+    advance(120);paint();
+    CHECK(active("Cheese 8") && label("Cheese 7")>=0 && label("Cheese 9")>=0);
+    CHECK(label("Cheese 6")==-1 && aisle.top==0 && !slide.timer && sends==1);
+    click("select");
+    CHECK(sends==2 && SENT(Op,cart_view?"return":"check") && SENT(Token,B));
+    CHECK(SENT(Ref,cart_view?"trip-c:00000008":"trip:00000008"));
+    // End the synthetic session before running the other list type.
+    stop("setup");finish_recovery();advance(800);
+  }
+
+  // When the whole old viewport still exists, reverse the row motion itself.
+  sync_now();sends=0;cheese_page(7,0,false,0,ui.seq);
+  quick_key("up");CHECK(sends==1 && SENT(Op,"prev"));
+  cheese_page(4,2,false,0,ui.seq);advance(24);paint();
+  int y=labels[label("Cheese 7")].rect.y;
+  quick_key("down");CHECK(labels[label("Cheese 7")].rect.y==y);
+  advance(24);paint();CHECK(labels[label("Cheese 7")].rect.y<y);
+  advance(24);paint();CHECK(active("Cheese 7") && label("Cheese 9")>=0 && !slide.timer && sends==1);
+}
+static void quick_motion(void){
+  cross_scroll_page();
+  int original=labels[label("Toast")].rect.y;
+  quick_key("down");advance(24);paint();
+  int midway=labels[label("Toast")].rect.y;
+  CHECK(midway<original && labels[label("Toast")].color==GColorWhite);
+  quick_key("up");CHECK(labels[label("Toast")].rect.y==midway && !painted);
+  quick_key("down");CHECK(labels[label("Toast")].rect.y==midway && !painted);
+  quick_key("up");advance(24);paint();
+  CHECK(labels[label("Toast")].rect.y>midway && labels[label("Toast")].rect.y<original);
+  advance(24);paint();CHECK(active("Toast") && labels[label("Toast")].rect.y==original && !slide.timer);
+
+  quick_key("down");advance(48);paint();quick_key("down");
+  CHECK(slide.timer && focus()==4 && !sends);
+  advance(120);paint();CHECK(active("Soap") && !slide.timer);
+  quick_key("down");CHECK(active("Pear") && !slide.timer && !sends); // Non-overlapping local wrap.
+
+  // Two products still glide inside or across an aisle, with stationary rows.
+  for(int cross=0;cross<2;cross++) {
+    sync_now();page("Pear","3",cross ? "trip\t0\t2" R1 R4 : "trip\t0\t2" R1 R2,"0/2 here");show();
+    const char *to=cross ? "Bun" : "Lime";
+    int pear=labels[label("Pear")].rect.y, next=labels[label(to)].rect.y;
+    quick_key("down");CHECK(slide.timer && labels[label(to)].color==GColorWhite);
+    CHECK(labels[label("Pear")].rect.y==pear && labels[label(to)].rect.y==next);
+    advance(120);paint();CHECK(active(to) && label("Pear")>=0 && !sends);
+  }
+}
+static void pending_motion_reply(void){
+  five(false);click("select");advance(630);paint();
+  move_key("down");CHECK(active("Berry"));
+  quick_key("down");CHECK(slide.timer && focus()==3 && waiting==1);
+  down(NULL,"select");
+  page("Lime","2","trip\t0\t4" NEXT R5,"1/5 here");ack(B,"Pear","trip:00000001",false);show();
+  up(NULL,"select");advance(120);paint();
+  CHECK(active("Bun") && !slide.timer && !waiting && sends==1 && buzzes==1);
+}
+static void unseen_during_scroll(void){
+  five(false);move_key("down");move_key("down");CHECK(active("Berry"));
+  down(NULL,"down");advance(70);up(NULL,"down"); // New focus, no draw yet.
+  down(NULL,"select");paint();advance(70);up(NULL,"select");paint();
+  CHECK(!sends && !painted);
+  advance(26);paint();CHECK(active("Bun"));
+  click("select");CHECK(sends==1 && SENT(Ref,"trip:00000004"));
+  page("Milk","1 L","trip\t3\t4" R1 R2 R3 R5,"1/5 here");STR(Group,"Dairy");
+  ack(B,"Bun","trip:00000004",false);show();
+  CHECK(active("Milk") && label("Got Bun")>=0 && !waiting && buzzes==1);
+  advance(800);
 }
 static void full_and_held(void){
   five(false);click("select");advance(630);click("select");advance(630);click("select");advance(630);
@@ -125,7 +546,9 @@ static void large_trip(void){
   CHECK(sends==1 && SENT(Op,"next") && SENT(Ref,"trip:00000008") && active("Black"));
   click("select");CHECK(sends==1 && label("Loading...")==-1);
   page("Green","","trip\t2\t12\nb00000007\tTea\tRose\t\nb00000008\tTea\tBlack\t" EXTRA ALL R5,"0/12 here");
-  STR(Group,"Tea");STR(Hint,"EDIT");STR(Action,B);show();CHECK(active("Green"));
+  STR(Group,"Tea");STR(Hint,"EDIT");STR(Action,B);show();
+  CHECK(label("Rose")>=0 && label("Black")>=0 && !painted);
+  advance(120);paint();CHECK(active("Green"));
   move_key("up");move_key("up");CHECK(active("Rose"));click("select");
   CHECK(sends==2 && SENT(Op,"check") && SENT(Ref,"trip:00000007"));
   move_key("up");CHECK(sends==2 && active("Black") && label("1 pending - edge")>=0);
@@ -159,8 +582,9 @@ static void cart_page(const char *token){
 }
 static void cart_movement(void){
   cart_page(NULL);CHECK(active("Pear") && label("Bun")>=0 && label("Milk")>=0 && label("Cart 1/3")>=0);
-  click("down");advance(36);paint();CHECK(paper[90]==GColorWhite && paper[105]==GColorWhite && !sends);
-  advance(150);paint();CHECK(active("Bun") && label("Cart 2/3")>=0 && label("Bread")>=0);
+  click("down");CHECK(labels[label("Bun")].color==GColorWhite && label("Cart 2/3")>=0 && !sends);
+  pinned_heading("Fruit");heading_before(label("Bread"),label("Bun"));
+  advance(150);paint();CHECK(active("Bun") && label("Cart 2/3")>=0 && !sends);
   move_key("down");CHECK(active("Milk") && label("East")>=0 && label("Cart 3/3")>=0 && !sends);
   click("select");CHECK(SENT(Op,"sync") && SENT(Ref,""));
 }
@@ -846,7 +1270,10 @@ static void bridge_wait(const char *mode){
   int before=sends;click("select");advance(2200);paint();
   CHECK(sends==before+1 && SENT(Op,"check") && SENT(Token,field(&in,MESSAGE_KEY_Action)));
   CHECK(label("Loading...")==-1 && active("Lime") && label("Adding Pear")>=0 && waiting==1 && !buzzes);
-  click("down");CHECK(slide.timer);advance(150);paint();CHECK(active("Berry"));move_key("up");
+  // The actual bridge fixture crosses from Bakery to Other while Pear is pending.
+  click("down");CHECK(labels[label("Berry")].color==GColorWhite && waiting==1 && sends==before+1);
+  pinned_heading("Bakery");heading_before(label("Other"),label("Berry"));
+  advance(150);paint();CHECK(active("Berry"));move_key("up");
   CHECK(active("Lime") && sends==before+1);bridge_reply();CHECK(buzzes==1 && eligible() && !waiting);
   click("select");advance(2200);paint();CHECK(active("Berry") && label("Adding Lime")>=0 && label("Loading...")==-1);
   click("select");advance(700);click("select");advance(700);click("select");
@@ -873,6 +1300,19 @@ static void four_hour_launch(void){
 int main(int argc,char **argv){
   if(argc==3 && !strcmp(argv[1],"--bridge")){bridge_wait(argv[2]);return 0;}
   saved_launch();
+  if(argc==2 && !strcmp(argv[1],"--juice-cheese")){juice_cheese();puts("Juice/cheese grouping passed");return 0;}
+  if(argc==2 && !strcmp(argv[1],"--sticky")){sticky_movement();puts("Sticky scrolling passed");return 0;}
+  if(argc==2 && !strcmp(argv[1],"--glide-contrast")){glide_contrast();puts("Glide contrast passed");return 0;}
+  if(argc==2 && !strcmp(argv[1],"--scroll-contrast")){scroll_contrast();puts("Scroll contrast passed");return 0;}
+  if(argc==2 && !strcmp(argv[1],"--cross-heading-glide")){cross_heading_glide();puts("Cross-heading glide passed");return 0;}
+  if(argc==2 && !strcmp(argv[1],"--cross-aisle-scroll")){cross_aisle_scroll();puts("Cross-aisle scroll passed");return 0;}
+  if(argc==2 && !strcmp(argv[1],"--same-aisle-mixed-edges")){same_aisle_mixed_edges();puts("Same-aisle mixed edges passed");return 0;}
+  if(argc==2 && !strcmp(argv[1],"--cache-motion")){cache_motion();puts("Cache seam motion passed");return 0;}
+  if(argc==2 && !strcmp(argv[1],"--page-reversal")){page_reversal();puts("Cache seam reversal passed (shopping and cart)");return 0;}
+  if(argc==2 && !strcmp(argv[1],"--quick-motion")){quick_motion();puts("Quick presses, reversal and short lists passed");return 0;}
+  if(argc==2 && !strcmp(argv[1],"--pending-motion")){pending_motion_reply();puts("Pending reply during motion passed");return 0;}
+  if(argc==2 && !strcmp(argv[1],"--cross-group")){moving_list();puts("Cross-group navigation passed");return 0;}
+  if(argc==2 && !strcmp(argv[1],"--roomy")){compact_text();puts("Compact labels passed");return 0;}
   four_hour_launch();
   view_wait_expiry();
   remember_boundary();
@@ -902,11 +1342,22 @@ int main(int argc,char **argv){
   cart_returns();
   cart_movement();advance(700);
   moving_list();
+  sticky_movement();
+  glide_contrast();scroll_contrast();
+  cross_heading_glide();cross_aisle_scroll();
+  same_aisle_mixed_edges();
+  cache_motion();
+  page_reversal();
+  quick_motion();pending_motion_reply();
+  unseen_during_scroll();
   consent_prompt();
   large_trip();
   full_and_held();
   skip_pending(false);skip_pending(true);advance(650);
+  hidden_join();
   mixed_trip();
+  juice_cheese();
+  compact_text();
   consistent_rows();
   sync_now();page("Pear","3","trip\t0\t4" ALL,"1/5 here");show();
   CHECK(active("Pear") && label("3")>=0 && label("Lime")>=0 && label("Berry")>=0 && label("Bun")==-1);
@@ -919,7 +1370,7 @@ int main(int argc,char **argv){
   CHECK(sends==1 && SENT(Op,"check") && SENT(Token,A) && SENT(Ref,"trip:00000001"));
   CHECK(active("Lime") && label("Berry")>=0 && label("1/5 here")>=0 && !buzzes);
   CHECK(label("Pear")==-1 && label("Bun")>label("Berry"));
-  CHECK(label("Bread")>label("Bun") && labels[label("Fruit")].rect.y<53);
+  pinned_heading("Fruit");heading_before(label("Bread"),label("Bun"));
   CHECK(label("Adding Pear")>=0 && paper[195]==GColorYellow && label("1 pending")>=0);
   advance(95);click("select");CHECK(active("Lime") && sends==1);
   advance(165);click("select");CHECK(active("Lime") && sends==1);
@@ -1033,14 +1484,12 @@ int main(int argc,char **argv){
     show();CHECK(!buzzes && !eligible() && sends==1 && label("Queue stopped")>=0);
     advance(630);click("select");CHECK(SENT(Op,"sync"));
   }
-  #define LONG "Whole grain sourdough bread with toasted..."
-  #define AMOUNT "500 g (large loaf)"
   page(LONG,AMOUNT,"trip\t0\t1\nb00000002\tBread\t" LONG "\t" AMOUNT,"4/5 here");STR(Group,"Bread");show();
-  CHECK(active(LONG) && label(AMOUNT)>=0 && paper[96]==GColorWhite && paper[97]==GColorBlack);
+  CHECK(active(LONG) && label(AMOUNT)>=0 && paper[91]==GColorWhite && paper[92]==GColorBlack);
   int name=label(LONG), amount=label(AMOUNT);
-  CHECK(labels[name].align==GTextAlignmentLeft && labels[name].rect.x==5 && labels[name].rect.h>=40);
+  CHECK(labels[name].align==GTextAlignmentLeft && labels[name].rect.x==14 && labels[name].rect.h>=40);
   CHECK(labels[amount].align==GTextAlignmentRight && labels[amount].rect.h>=40);
   CHECK(labels[name].rect.x+labels[name].rect.w<=labels[amount].rect.x);
-  CHECK(labels[amount].rect.y+labels[amount].rect.h<=97);
+  CHECK(labels[amount].rect.y+labels[amount].rect.h<=92);
   puts("Aisle callbacks passed");
 }

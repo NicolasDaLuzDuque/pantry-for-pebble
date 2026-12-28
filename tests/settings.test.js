@@ -71,8 +71,8 @@ test('saved sign-in is part of the same app, not an installer or a diagnostic',(
     assert.match(markup,new RegExp('<[^>]*id="'+id+'"[^>]*hidden|<[^>]*hidden[^>]*id="'+id+'"'));
   for(const label of ['Sign in and save','Use saved sign-in','Forget and disconnect'])assert.ok(markup.includes(label));
 });
-test('release metadata declares version 0.8.7',()=>{
-  assert.equal(require('../package.json').version,'0.8.7');
+test('release metadata declares version 0.8.8',()=>{
+  assert.equal(require('../package.json').version,'0.8.8');
 });
 test('setup and save receipt disclose the four-hour maximum without implying a saved session',()=>{
   assert.equal((html.match(/Access lasts up to 4 hours/g)||[]).length,4);

@@ -13,6 +13,7 @@ typedef struct { int x,y,w,h; } GRect;
 enum { GColorBlack,GColorWhite,GColorGreen,GColorYellow,GColorCyan,GColorDarkGreen,GColorRed,GColorDarkGray,
  GCornerNone,GTextOverflowModeTrailingEllipsis,GTextAlignmentCenter,GTextAlignmentLeft,GTextAlignmentRight,
  BUTTON_ID_SELECT,BUTTON_ID_UP,BUTTON_ID_DOWN,BUTTON_ID_BACK };
+#define FONT_KEY_GOTHIC_14_BOLD "14"
 #define FONT_KEY_GOTHIC_18_BOLD "18"
 #define FONT_KEY_GOTHIC_24_BOLD "24"
 #define FONT_KEY_GOTHIC_28_BOLD "28"
@@ -21,7 +22,7 @@ enum { GColorBlack,GColorWhite,GColorGreen,GColorYellow,GColorCyan,GColorDarkGre
 typedef struct { int w,h; } GSize;
 static GSize graphics_text_layout_get_content_size(const char *text,const char *font,GRect box,int overflow,int align){
   int width=0;
-  for(;*text;text++) if((*text & 0xc0)!=0x80) width+=atoi(font)==24?10:8;
+  for(;*text;text++) if((*text & 0xc0)!=0x80) width+=atoi(font)==24?10:atoi(font)==14?6:8;
   return (GSize){width,atoi(font)};
 }
 static struct { char text[100]; int color,bg,align; const char *font; GRect rect; } labels[32];
@@ -29,12 +30,16 @@ static int ink,paper[228],nlabels,buzzes;
 static void graphics_context_set_text_color(GContext *c,int color){ink=color;}
 static void graphics_draw_text(GContext *c,const char *s,const char *font,GRect rect,int overflow,int align,void *attr){
   int i=nlabels++;snprintf(labels[i].text,100,"%s",s);labels[i].color=ink;
-  labels[i].bg=paper[rect.y];labels[i].rect=rect;
+  // Pebble clips text to the screen; keep the original bounds for motion tests.
+  labels[i].bg=rect.y>=228 ? GColorBlack : paper[rect.y<0 ? 0 : rect.y];labels[i].rect=rect;
   labels[i].align=align;labels[i].font=font;
 }
 static int fill;
 static void graphics_context_set_fill_color(GContext *c,int color){fill=color;}
-static void graphics_fill_rect(GContext *c,GRect r,int radius,int corners){for(int i=r.y;i<r.y+r.h;i++)paper[i]=fill;}
+static void graphics_fill_rect(GContext *c,GRect r,int radius,int corners){
+  // Only full-width bands determine the background under a text box.
+  if(r.x==0 && r.w==200) for(int i=r.y;i<r.y+r.h;i++)paper[i]=fill;
+}
 static void vibes_short_pulse(void){buzzes++;}
 typedef struct {unsigned due;void (*fn)(void*);void *ctx;} AppTimer;
 static unsigned clock_ms;static AppTimer timers[16];
