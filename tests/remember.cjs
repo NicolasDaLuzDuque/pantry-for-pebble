@@ -212,13 +212,13 @@ test('new save: validation time counts toward the four-hour cap and no action pr
   b.advance(100);
   assert.equal((await c.send('check',item.Action)).State,'expired');assert.equal(c.posts.length,0);
 });
-for(const [fault,result] of Object.entries({denied:'auth',solo:'solo',redirect:'blocked',invalid:'invalid',none:'none',
+for(const [fault,result] of Object.entries({denied:'auth',membership:'invalid',redirect:'blocked',invalid:'invalid',none:'none',
     disconnect:'cancelled',cancel:'cancelled',expiry:'expired',timeout:'timeout',rollback:'expired',replaced:'replaced',
     noStorage:'noStorage',changedTrip:'replaced',changedUser:'auth',savedLate:'savedInactive',compareExpiry:'expired'}))
   test('new save: '+fault+' cannot leave a shopping grant or queue a save',async()=>{
     const store=prefs(),{b,c,msg,event,status}=await initiate(store);let release;
     if(fault==='denied')c.sim.status=401;
-    if(fault==='solo')c.sim.session.memberIds.push('second');
+    if(fault==='membership')c.sim.session.memberIds.push('');
     if(fault==='redirect'){const fetch=c.env.fetch;c.env.fetch=async(...a)=>({...await fetch(...a),redirected:true});}
     if(fault==='invalid')c.sim.items[0].quantity={};
     if(fault==='none')c.sim.session=null;
@@ -336,6 +336,9 @@ for(const method of ['GET','POST'])test('remember: stale Forget leaves a restore
   assert.deepEqual(b.out.slice(n),[],'no reset notice for a stale confirmation');
   assert.equal(signal.aborted,false);assert.deepEqual([...b.timers],timers);assert.equal(c.trace.length,requests);
   assert.equal(await b.status(),'temporary:saved');
+  // The stale Forget did not affect the transport; only the exact approved
+  // record can still complete it. A changed record is covered separately.
+  store.map.set(key,first);
   release();await flush();const replies=b.out.slice(n);assert.equal(replies.length,1);
   assert.equal(replies[0].Seq,809);assert.equal(replies[0].Hint,'EDIT');assert.equal(replies[0].Token,MAX_ACCESS_SECONDS-60);
   assert.equal(!!replies[0].Buzz,method==='POST');assert.equal(c.posts.length,Number(method==='POST'));
@@ -531,17 +534,34 @@ test('remember: a detached settings reply cannot break teardown, resurrect a gra
   release();await flush();assert.equal(await b.status(),'none:empty');assert.equal(b.out.at(-1).State,'setup');
   assert.doesNotThrow(()=>b.events.configmessage({data:{op:'status'},respond}));
 });
-test('remember: Forget cancels pre-submit or a held POST without a late reply, replay or receipt',async()=>{
+test('remember: Forget cancels an authoritative read or a held POST without a late reply, replay or receipt',async()=>{
   for(const submitted of [false,true]){
     const store=prefs();store.map.set(key,record());const b=runtime(store),{msg}=await grant(b,'shop');
     assert.equal(await b.config(msg),'linked');const c=await cartTrial(b),item=await c.send('sync');
     let release;const delay=()=>new Promise(r=>release=r);
     if(submitted)c.sim.before=delay;else c.sim.intercept=p=>p===identity?delay():undefined;
-    c.watch('check',808,item.Action);await flush();assert.equal(c.posts.length,Number(submitted));
+    c.watch(submitted?'check':'sync',808,submitted?item.Action:undefined);await flush();assert.ok(release);
+    assert.equal(c.posts.length,Number(submitted));
     assert.equal(await b.config(await prepare(b)),'forgotten');const n=c.trace.length;
     release();await flush();assert.equal(c.posts.length,Number(submitted));assert.equal(c.trace.length,n);
     assert.ok(!c.out.some(x=>x.Seq===808||x.Buzz));assert.equal(c.watch('sync',809).State,'setup');
     assert.equal(await b.status(),'none:empty');assert.equal(b.timers.size,0);
+  }
+});
+test('temporary shopping from a saved sign-in cannot use a replaced saved record',async()=>{
+  for(const phase of ['before','pending']){
+    const store=prefs();store.map.set(key,record());const b=runtime(store),{msg}=await grant(b,'shop');
+    assert.equal(await b.config(msg),'linked');const c=await cartTrial(b),item=await c.send('sync');
+    let release;
+    if(phase==='pending') {
+      c.sim.after=()=>new Promise(r=>release=r);c.watch('check',808,item.Action);await flush();assert.ok(release);
+    }
+    store.map.set(key,record());
+    if(release){release();await flush();}
+    else {c.watch('check',808,item.Action);await flush();}
+    assert.deepEqual(c.out.filter(x=>x.Seq===808),[{State:'replaced',Seq:808}]);
+    assert.equal(c.posts.length,Number(phase==='pending'));
+    assert.equal((await c.send('sync')).State,'setup');
   }
 });
 test('remember: missing, ambiguous or pending replies never claim that a saved record is absent',async()=>{
@@ -618,7 +638,8 @@ if(process.env.PANTRY_082_PBW)test('upgrade 082: saved views require consent, ap
   const part=(file,name)=>execFileSync('unzip',['-p',file,name],{encoding:'utf8'});
   const a=JSON.parse(part(previous,'appinfo.json')),b=JSON.parse(part(current,'appinfo.json'));
   assert.equal(a.versionLabel,'0.8.2');assert.equal(b.versionLabel,require('../package.json').version);
-  for(const name of ['messageKeys','uuid','usesPermissions','displayName'])assert.deepEqual(a[name],b[name]);
+  for(const name of ['uuid','usesPermissions','displayName'])assert.deepEqual(a[name],b[name]);
+  assert.deepEqual(b.messageKeys,{...a.messageKeys,Route:10016,Shared:10017});
   function replace(file,store){
     const vm=boot(true,true,part(file,'pebble-js-app.js'),env=>{env.__localStorageShimmed=true;env.localStorage=store;});
     vm.events.ready();return vm;
@@ -657,7 +678,8 @@ if(process.env.PANTRY_UPGRADE==='1')test('remember: archived upgrade and stock s
   assert.equal(require('node:crypto').createHash('sha256').update(fs.readFileSync(prior)).digest('hex'),
     'f130b1d42b437dfffdbbd00d1785480e69f5055d3e99c9de0d987f6ce30f2534');
   const a=JSON.parse(zip(prior,'appinfo.json')),b=JSON.parse(zip(candidate,'appinfo.json'));
-  for(const field of ['uuid','displayName','usesPermissions','targetPlatforms','messageKeys','configPage'])assert.deepEqual(a[field],b[field]);
+  for(const field of ['uuid','displayName','usesPermissions','targetPlatforms','configPage'])assert.deepEqual(a[field],b[field]);
+  assert.deepEqual(b.messageKeys,{...a.messageKeys,Route:10016,Shared:10017});
   assert.equal(b.versionLabel,require('../package.json').version);assert.equal(a.versionLabel,'0.7.2');
   assert.equal(zip(candidate,'settings.html'),fs.readFileSync('settings.html','utf8'));
   const commit='aa974e3c254be34e2346d9dd92037bf133f5bde2';
@@ -825,13 +847,13 @@ test('review deadline: status latches expiry so a rollback cannot revive the old
   assert.equal((await c.send('launch')).State,'expired');
   assert.equal(c.requests.length,count);assert.equal(c.posts.length,0);assert.deepEqual(store.writes,[]);
 });
-for(const stage of ['read','precheck','submitted'])test('review deadline: rollback during held '+stage+' cannot advance the operation',async()=>{
+for(const stage of ['read','submitted'])test('review deadline: rollback during held '+stage+' cannot advance the operation',async()=>{
   const {c,store,setAge,open}=await timedShopping('remembered'),first=await open();
   setAge(MAX_ACCESS_MS-2000);
   let release;
   if(stage==='submitted')c.sim.before=()=>new Promise(r=>release=r);
   else c.sim.intercept=()=>new Promise(r=>release=r);
-  const seq=861;
+  const seq=first.Seq+100;
   c.watch(stage==='read'?'sync':'check',seq,stage==='read'?undefined:first.Action);await flush();
   assert.ok(release);
   const count=c.requests.length;
@@ -967,13 +989,13 @@ for(const flow of ['watch disconnect','phone disconnect','explicit sign-in'])tes
   assert.equal((await c.send('check',first.Action)).State,'stale');
   assert.equal(c.posts.length,0);assert.deepEqual(store.writes,[]);
 });
-for(const fault of ['trip','identity','denied'])test('four-hour access: server '+fault+' stops old actions after eleven minutes',async()=>{
+for(const fault of ['trip','identity','denied'])test('four-hour access: observing server '+fault+' stops old actions after eleven minutes',async()=>{
   const {c,store,setAge,open}=await timedShopping('remembered'),first=await open();
   setAge(11*60*1000);
   if(fault==='trip')c.sim.session.id=71;
   if(fault==='identity')c.sim.account='other';
   if(fault==='denied')c.sim.status=401;
-  const refused=await c.send('check',first.Action);
+  const refused=await c.send('sync');
   assert.equal(refused.State,fault==='trip'?'replaced':'auth');
   assert.equal((await c.send('check',first.Action)).State,'setup');
   assert.equal(c.posts.length,0);assert.deepEqual(store.writes,[]);
@@ -987,7 +1009,7 @@ test('four-hour access: collecting the last item leaves the live trip and Undo i
   const undone=await c.send('undo',page.Action);assert.equal(undone.State,'item');
   assert.ok(c.posts.at(-1).url.endsWith('/uncheck?format=json'));
 });
-for(const stage of ['read','precheck','submitted'])test('four-hour access: suspended clock expiry during '+stage+' blocks further requests and receipts',async()=>{
+for(const stage of ['read','submitted'])test('four-hour access: suspended clock expiry during '+stage+' blocks further requests and receipts',async()=>{
   const {c,setAge,open}=await timedShopping('ordinary'),first=await open();
   setAge(MAX_ACCESS_MS-1000);
   let release;
@@ -1060,7 +1082,7 @@ test('shopping preference: denied, late, interrupted or changed approvals do not
     if(fault==='scope')c.sim.session.id=71;
     if(fault==='store')c.sim.session.activeStoreId=999;
     if(fault==='owner')c.sim.session.userId='stranger';
-    if(fault==='member')c.sim.session.memberIds.push('second');
+    if(fault==='member')c.sim.session.memberIds=['second'];
     if(fault==='account')c.sim.account='other';
     if(fault==='stale')await c.send('sync');
     if(fault==='late')now+=119999;
@@ -1096,12 +1118,43 @@ test('shopping preference: absent or ambiguous save acknowledgement never return
     assert.equal(count,1);assert.equal(c.posts.length,0);if(fault==='replace')assert.ok(store.map.get(key)===replacement);
   }
 });
+test('saved shopping, legacy upgrade and new phone save all need separate shared approval without persisting it',async()=>{
+  for(const kind of ['saved','legacy','new']) {
+    let c,offer,store;
+    if(kind==='new') {
+      store=prefs();const setup=await initiate(store);c=setup.c;
+      c.sim.session.memberIds.push('peer');assert.equal(await setup.go(),'save:saved');offer=await c.send('sync');
+    }else{
+      store=saved();if(kind==='saved')store.map.set(key,shoppingRecord(record()));
+      c=await launchTrial(store);c.sim.session.memberIds.push('peer');
+      offer=await c.send('launch');
+      if(kind==='legacy'){
+        assert.match(offer.Hint,/^V/);assert.ok(!offer.Action && !offer.Shared);
+        assert.equal((await c.send('allowShared',offer.Token)).State,'stale');
+        offer=await c.send('rememberShop',offer.Hint.slice(1));
+      }
+      assert.equal(offer.Hint,'SHOP');
+    }
+    const raw=store.map.get(key),writes=store.writes.slice();
+    assert.equal(offer.Shared,'ask');assert.ok(offer.Action && !offer.Buzz && !offer.Undo);
+    assert.equal((await c.send('check',offer.Action)).State,'stale');assert.equal(c.posts.length,0);
+    assert.equal((await c.send('sharedBack',offer.Action)).State,'setup');
+    if(kind!=='new'){
+      const again=await c.send('launch');assert.equal(again.Shared,'ask');
+      assert.equal((await c.send('allowShared',offer.Action)).State,'stale');
+      const approved=await c.send('allowShared',again.Action);assert.equal(approved.Shared,'yes');
+      assert.equal((await c.send('sync')).Shared,'yes');
+    }
+    assert.equal(store.map.get(key),raw);assert.deepEqual(store.writes,writes);
+    assert.equal(c.posts.length,0);
+  }
+});
 test('shopping preference: opening a new trip validates identity, ownership, store, both scope reads and controls',async()=>{
-  for(const fault of ['identity','noTrip','shared','owner','store','closed','changed','controls','replaced','downgrade','timeout']){
+  for(const fault of ['identity','noTrip','member','owner','store','closed','changed','controls','replaced','downgrade','timeout']){
     const store=saved();store.map.set(key,shoppingRecord(record()));const c=await launchTrial(store);
     if(fault==='identity')c.sim.account='changed';
     if(fault==='noTrip')c.sim.session=null;
-    if(fault==='shared')c.sim.session.memberIds.push('second');
+    if(fault==='member')c.sim.session.memberIds.push(null);
     if(fault==='owner')c.sim.session.userId='other';
     if(fault==='store')c.sim.session.activeStoreId=999;
     if(fault==='closed')c.sim.session.live=false;
@@ -1114,24 +1167,45 @@ test('shopping preference: opening a new trip validates identity, ownership, sto
       a.release();await flush();
     }else await c.send('launch');
     const p=c.out.at(-1);assert.ok(!p.Hint&&!p.Action&&!p.Buzz&&!p.Rows,fault);
-    assert.equal(p.State,({identity:'auth',noTrip:'none',shared:'solo',owner:'solo',store:'invalid',closed:'closed',changed:'replaced',controls:'blocked',replaced:'replaced',downgrade:'replaced',timeout:'timeout'})[fault],fault);
+    assert.equal(p.State,({identity:'auth',noTrip:'none',member:'invalid',owner:'invalid',store:'invalid',closed:'closed',changed:'replaced',controls:'blocked',replaced:'replaced',downgrade:'replaced',timeout:'timeout'})[fault],fault);
     if(fault==='identity')assert.equal(c.requests.length,2);
     assert.equal(c.posts.length,0);assert.deepEqual(store.writes,[]);assert.equal(c.timers.size,0);
   }
 });
-test('shopping preference: no stale edits after restart, preference removal, expiry or trip switch',async()=>{
-  for(const fault of ['restart','forget','downgrade','expire','trip']){
+test('shopping preference: held POST never grants a stale receipt after interruption or record replacement',async()=>{
+  for(const fault of ['restart','forget','downgrade','expire','recoveryTrip']){
     const store=saved();store.map.set(key,shoppingRecord(record()));const c=await launchTrial(store);
     let now=500;c.env.now=()=>now;const p=await c.send('launch');assert.ok(p.Action);
-    let release;c.sim.intercept=()=>new Promise(r=>{delete c.sim.intercept;release=r;});
-    c.watch('check',76,p.Action);await flush();assert.ok(release);
-    if(fault==='restart')assert.ok((await c.send('launch')).Action!==p.Action);
+    let release;c.sim.after=()=>new Promise(r=>{delete c.sim.after;release=r;});
+    const seq=p.Seq+100;c.watch('check',seq,p.Action);await flush();assert.ok(release);
+    const post=c.posts[0];assert.ok(post && !post.opt.signal.aborted);
+    if(fault==='restart') {
+      const page=await c.send('launch');assert.ok(page.Action && page.Action!==p.Action && !page.Undo && !page.Buzz);
+      assert.ok(post.opt.signal.aborted);
+    }
     if(fault==='forget')assert.equal(await c.config(await prepare(c)),'forgotten');
     if(fault==='downgrade')store.map.set(key,record());
     if(fault==='expire')now+=MAX_ACCESS_MS;
-    if(fault==='trip')c.sim.session.id=71;
-    release();await flush();assert.equal(c.posts.length,0,fault);assert.ok(!c.out.some(x=>x.Buzz||x.Undo));
-    assert.ok(!(await c.send('check',p.Action)).Buzz);assert.equal(c.posts.length,0);
+    if(fault==='recoveryTrip'){
+      c.sim.session.id=71;assert.equal((await c.send('sync','recover')).State,'replaced');assert.ok(post.opt.signal.aborted);
+    }
+    release();await flush();assert.equal(c.posts.length,1,fault);assert.ok(!c.out.some(x=>x.Buzz||x.Undo));
+    const reply=c.out.find(x=>x.Seq===seq);
+    if(fault==='expire'||fault==='downgrade')assert.equal(reply.State,fault==='expire'?'expired':'replaced');else assert.equal(reply,undefined);
+    assert.ok(!(await c.send('check',p.Action)).Buzz);assert.equal(c.posts.length,1);
+  }
+});
+test('opening during an unresolved saved POST never changes the pinned trip or saved account',async()=>{
+  for(const changed of ['trip','account']) {
+    const store=saved();store.map.set(key,shoppingRecord(record()));const c=await launchTrial(store),p=await c.send('launch');
+    let release;c.sim.after=()=>new Promise(r=>release=r);
+    c.watch('check',p.Seq+100,p.Action);await flush();assert.ok(release);
+    if(changed==='trip')c.sim.session.id=71;else store.map.set(key,shoppingRecord(record()));
+    const n=c.requests.length,r=await c.send('launch');
+    assert.equal(r.State,'replaced',changed);assert.ok(!r.Action && !r.Buzz && !r.Undo);
+    const reads=c.requests.slice(n);assert.equal(reads.length,changed==='trip'?2:0);
+    assert.ok(reads.every(x=>x.opt.method==='GET'));assert.ok(c.posts[0].opt.signal.aborted);
+    release();await flush();assert.equal(c.posts.length,1);assert.ok(!c.out.find(x=>x.Seq===p.Seq+100));
   }
 });
 test('shopping preference: expired by delivery after readback returns no grant',async()=>{
@@ -1258,36 +1332,44 @@ test('launch: a live temporary cart revalidates the same scope with fresh action
   assert.equal((await c.send('check',latest.Action)).Buzz,1);assert.equal(c.posts.length,2);
   now+=(MAX_ACCESS_MS-60000);assert.equal((await c.send('sync')).State,'expired');assert.equal(await b.status(),'none:empty');
 });
-test('launch: temporary cart cannot cross scope, restore a lost write or displace another saved account',async()=>{
-  for(const fault of ['scope','identity','lost','closed','solo','held','suspended','otherLogin']){
+test('launch: temporary cart cannot cross scope, credit a lost write or displace another saved account',async()=>{
+  for(const fault of ['scope','identity','lost','closed','removed','held','suspended','otherLogin']){
     const store=prefs(),b=runtime(store);let now=500;b.env.now=()=>now;
     await b.config((await grant(b)).msg);const c=await cartTrial(b),item=await c.send('sync');
-    let release;if(fault==='lost')c.sim.before=()=>new Promise(r=>release=r);
+    let release;if(fault==='lost')c.sim.after=()=>new Promise(r=>release=r);
     if(fault==='held')c.sim.intercept=()=>new Promise(r=>{delete c.sim.intercept;release=r;});
-    if(['held','lost'].includes(fault)){c.watch('check',820,item.Action);await flush();assert.ok(release);}
+    if(['held','lost'].includes(fault)){
+      c.watch(fault==='held'?'sync':'check',820,fault==='held'?undefined:item.Action);await flush();assert.ok(release);
+    }
     if(fault==='scope')c.sim.session.listIds.push(999);
     if(fault==='identity')c.sim.account='other';
     if(fault==='closed')c.sim.session=null;
-    if(fault==='solo')c.sim.session.memberIds.push('other');
+    if(fault==='removed')c.sim.session.memberIds=['other'];
     if(fault==='suspended')c.sim.intercept=()=>{now+=MAX_ACCESS_MS;};
     if(fault==='otherLogin')store.map.set(key,shoppingRecord(record()));
-    const p=await c.send('launch');if(release){release();await flush();assert.ok(!c.out.find(x=>x.Seq===820));}
-    if(fault==='held'||fault==='otherLogin')assert.ok(p.Hint==='SHOP'&&p.Action!==item.Action&&p.Title===item.Title,fault);
-    else assert.ok(!p.Hint&&!p.Action&&!p.Buzz&&!p.Undo,fault);
+    c.trace.length=0;const p=await c.send('launch');
+    if(release){release();await flush();assert.ok(!c.out.find(x=>x.Seq===820));}
+    if(['held','otherLogin','lost'].includes(fault)) {
+      assert.ok(p.Hint==='SHOP'&&p.Action&&p.Action!==item.Action,fault);
+      if(fault==='lost')assert.notEqual(p.Title,item.Title);else assert.equal(p.Title,item.Title);
+      assert.equal(c.trace.length,8);assert.ok(c.trace.every(([method])=>method==='GET'));
+    } else assert.ok(!p.Hint&&!p.Action,fault);
+    assert.ok(!p.Undo&&!p.Buzz&&!p.Ref,fault);
     assert.equal(c.posts.length,Number(fault==='lost'));assert.deepEqual(store.writes,[]);
     assert.ok(!(await c.send('check',item.Action)).Buzz);assert.equal(c.posts.length,Number(fault==='lost'));
   }
 });
-test('launch: a watch restart during saved approval or edit cancels the old operation before another request',async()=>{
+test('launch: watch restart during a one-trip saved approval or edit retires it before revalidating view-only',async()=>{
   for(const step of ['shop','check']){
     const c=await launchTrial(saved()),view=await c.send('launch');
-    const token=step==='shop'?view.Hint.slice(1):(await c.send('shop',view.Hint.slice(1))).Action;
-    let release;const network=c.env.fetch;
-    c.env.fetch=(url,opt)=>{const response=network(url,opt);c.env.fetch=network;return new Promise(r=>release=()=>r(response));};
-    c.watch(step,880,token);await flush();assert.ok(release);
+    const page=step==='shop'?view:await c.send('shop',view.Hint.slice(1));
+    const token=step==='shop'?view.Hint.slice(1):page.Action, seq=page.Seq+100;
+    let release,signal;const network=c.env.fetch;
+    c.env.fetch=(url,opt)=>{const response=network(url,opt);signal=opt.signal;c.env.fetch=network;return new Promise(r=>release=()=>r(response));};
+    c.watch(step,seq,token);await flush();assert.ok(release);
     const reopened=await c.send('launch');assert.match(reopened.Hint||'',/^V/);assert.ok(!reopened.Action&&!reopened.Undo);
-    const count=c.requests.length;release();await flush();assert.equal(c.requests.length,count);
-    assert.equal(c.posts.length,0);assert.ok(!c.out.find(x=>x.Seq===880));
+    const count=c.requests.length;assert.ok(signal.aborted);release();await flush();assert.equal(c.requests.length,count);
+    assert.equal(c.posts.length,Number(step==='check'));assert.ok(!c.out.find(x=>x.Seq===seq));
     assert.equal((await c.send(step,token)).State,'stale');
   }
 });
@@ -1386,11 +1468,11 @@ test('launch: only dedicated watch approval for this page permits a fresh scoped
   assert.equal(c.posts.length,1);assert.deepEqual(store.writes,[]);
 });
 test('launch: bind approval to current trip and saved record across all async boundaries',async()=>{
-  for(const fault of ['scope','solo','replace','during','expiry','denied','forget','late','refresh']){
+  for(const fault of ['scope','removed','replace','during','expiry','denied','forget','late','refresh']){
     const store=saved(),c=await launchTrial(store);let now=10;c.env.now=()=>now;
     const view=await c.send('launch'),ticket=view.Hint.slice(1);
     if(fault==='scope')c.sim.session.id=71;
-    if(fault==='solo')c.sim.session.memberIds.push('second');
+    if(fault==='removed')c.sim.session.memberIds=['second'];
     if(fault==='replace')store.map.set(key,record());
     if(fault==='expiry')now+=MAX_ACCESS_MS;
     if(fault==='late')now+=120000;
@@ -1402,7 +1484,7 @@ test('launch: bind approval to current trip and saved record across all async bo
       release();await flush();assert.equal(c.out.at(-1).State,fault==='during'?'replaced':'setup');
     }else{
       const x=await c.send('shop',ticket);
-      assert.equal(x.State,({scope:'replaced',solo:'solo',replace:'replaced',expiry:'expired',late:'stale',denied:'auth',refresh:'stale'})[fault],fault);
+      assert.equal(x.State,({scope:'replaced',removed:'auth',replace:'replaced',expiry:'expired',late:'stale',denied:'auth',refresh:'stale'})[fault],fault);
     }
     assert.ok(!c.out.some(x=>x.Action));assert.equal(c.posts.length,0);
     assert.notEqual((await c.send('shop',ticket)).Hint,'EDIT');
@@ -1414,7 +1496,7 @@ test('launch: warm opt-in retires the old trip, never reuses saved edits on reco
   const c=await launchTrial(store,b);const view=await c.send('launch');assert.equal(view.Title,'New trip');
   assert.equal(view.Hint,'SHOP');assert.ok(!view.Undo&&!view.Buzz);const item=view;
   assert.ok(item.Action&&item.Action!==before.Action);assert.equal((await c.send('check',before.Action)).State,'stale');
-  c.sim.intercept=()=>{store.map.set(key,record());};assert.equal((await c.send('check',item.Action)).State,'replaced');assert.equal(c.posts.length,0);
+  store.map.set(key,record());assert.equal((await c.send('check',item.Action)).State,'replaced');assert.equal(c.posts.length,0);
 });
 test('remember: failed or ambiguous save readback is not a receipt or a reason to retry',async()=>{
   for(const fault of ['silent','after','throw']){

@@ -558,6 +558,7 @@ static void large_trip(void){
 static void consent_prompt(void){
   memset(&in,0,sizeof in);STR(State,"confirmCart");STR(Token,A);STR(Hint,"A1B2C3D4");show();
   CHECK(label("Cart access")>=0 && label("Compare code")>=0 && active("A1B2C3D4"));
+  CHECK(label("Switch planned stores")>=0);
   CHECK(label("Add, return and undo")>=0 && label("Select: approve")>=0 && label("Back: cancel")>=0);
   click("select");CHECK(SENT(Op,"approveCart") && SENT(Token,A));
   memset(&in,0,sizeof in);NUM(Seq,ui.seq);STR(State,"approvedCart");show();
@@ -758,14 +759,14 @@ static void undo_failures(void){
         case 1:STR(State,"unknown");show();break;
         case 2:STR(Undo,"");show();break;
         case 3:connection(false);break;
-        case 4:advance(67000);break;
+        case 4:advance(29000);break;
         case 5:memset(&in,0,sizeof in);STR(State,"sample");show();break;
       }
     }else{
       if(fault==6)send_error=1;
       show();send_error=0;CHECK(sends==2 && SENT(Op,"undo"));
       switch(fault){
-        case 7:advance(67000);break;
+        case 7:advance(29000);break;
         case 8:connection(false);break;
         case 9:memset(&in,0,sizeof in);STR(State,"ready");show();break;
         case 10:NUM(Seq,ui.seq);STR(State,"stale");show();break;
@@ -945,7 +946,7 @@ static void lost_queue(void){
     if(mode==0 || mode==4) {connection(false);paint();advance(2000);CHECK(sends==1);connection(true);}
     if(mode==1 || mode==5 || mode==6)dropped(1,NULL);
     if(mode==2)out_failed(&out,1,NULL);
-    if(mode==3)advance(67000);
+    if(mode==3)advance(29000);
     paint();CHECK(!waiting && !eligible() && label("Queue stopped")>=0 && label("Checking cart...")>=0);
     if(mode==5){memset(&in,0,sizeof in);STR(State,"expired");show();advance(3000);CHECK(sends==1);click("select");continue;}
     advance(1800);paint();CHECK(sends==2 && SENT(Op,"sync") && SENT(Token,"recover") && !waiting && !eligible());
@@ -1031,7 +1032,7 @@ static void late_drop(void){
   CHECK(sends==2 && ui.request && ui.seq==seq && timer && timer->due==due && stopped==3);
   page("Lime","2","trip\t0\t3" NEXT,"2/5 here");STR(Hint,"EDIT");STR(Action,B);STR(Notice,"reconciled");show();
   CHECK(active("Lime") && !stopped && !ui.request && !timer && !buzzes && label("Queue cleared")>=0);
-  advance(100000);CHECK(sends==2);
+  advance(59000);CHECK(sends==2); // No recovery retry before the independent idle refresh.
   burst(false);connection(false);connection(true);advance(1200);CHECK(sends==2);
   memset(&in,0,sizeof in);NUM(Seq,ui.seq-1);out_failed(&in,1,NULL);CHECK(ui.request && timer);
   out_failed(&out,1,NULL);CHECK(!ui.request && !timer && stopped==3);advance(100000);CHECK(sends==2);
@@ -1199,6 +1200,13 @@ static void saved_launch(void){
   memset(&in,0,sizeof in);STR(State,"ready");show();advance(900);CHECK(sends==1);
   page("Pear","3","trip\t0\t4" ALL,"1/5 here");STR(Hint,"V" A);show();
   CHECK(label("Update sign-in?")>=0 && label("Up: allow cart")>=0 && label("Back: view only")>=0 && !ui.edit);
+  CHECK(label("Switch planned stores")>=0 && label("Shared trips ask again")>=0);
+  for(int i=0,end=0;i<nlabels;i++) {
+    GRect box=labels[i].rect;
+    CHECK(box.y>=end && box.y+box.h<=228 && box.x>=0 && box.x+box.w<=200);
+    CHECK(text_width(labels[i].text,labels[i].font)<=box.w && atoi(labels[i].font)<=box.h);
+    end=box.y+box.h;
+  }
   click("up");advance(165);click("up");CHECK(sends==1 && !ui.request);
   advance(700);click("select");CHECK(sends==1);back(NULL,NULL);paint();CHECK(label("View only")>=0 && active("Pear"));
   click("select");CHECK(sends==2 && SENT(Op,"sync") && SENT(Token,""));
@@ -1252,7 +1260,7 @@ static void bridge_wait(const char *mode){
     connection(true);advance(850);CHECK(SENT(Op,"launch"));
     down(NULL,"up");bridge_reply();advance(800);up(NULL,"up");CHECK(sends==1 && !ui.request);
     CHECK(label("Update sign-in?")>=0 && label("This saved account")>=0 && label("Add, return and undo")>=0);
-    CHECK(label("Now and on future")>=0 && label("solo trips")>=0 && label("Up: allow cart")>=0);
+    CHECK(label("Now and on future trips")>=0 && label("Shared trips ask again")>=0 && label("Up: allow cart")>=0);
     if(!strcmp(mode,"saved")){
       back(NULL,NULL);paint();CHECK(sends==1 && active("Pear"));
       click("select");CHECK(SENT(Op,"sync") && SENT(Token,"") && !waiting);advance(2200);paint();
@@ -1286,7 +1294,7 @@ static void bridge_wait(const char *mode){
   CHECK(is("done") && eligible() && sends==before+4 && label("All collected")>=0 && getchar()==EOF);
 }
 static void four_hour_launch(void){
-  stop("setup");open_trip=true;sync_now();send_request(NULL);CHECK(SENT(Op,"launch"));
+  stop("setup");connection(false);open_trip=true;sync_now();send_request(NULL);CHECK(SENT(Op,"launch"));
   page("Pear","3","trip\t0\t4" ALL,"1/5 here");STR(Hint,"SHOP");STR(Action,A);NUM(Token,14400);show();
   CHECK(active("Pear") && expiry && !strcmp(ui.token,A));
   advance(11*60*1000);paint();CHECK(active("Pear") && expiry && !strcmp(ui.token,A));
@@ -1297,9 +1305,360 @@ static void four_hour_launch(void){
   CHECK(is("invalid") && !ui.token[0] && !expiry);
   stop("setup");advance(800);
 }
+static void idle_shopping(void){
+  stop("setup");connection(true);open_trip=false;start(false);
+  advance(59000);CHECK(!sends);
+  move_key("down");advance(1000);CHECK(!sends && active("Lime"));
+  back(NULL,NULL);paint();advance(61000);CHECK(!sends && ui.menu);
+  back(NULL,NULL);paint();
+  advance(59000);down(NULL,"up");advance(61000);CHECK(!sends);
+  up(NULL,"up");paint();advance(60000);paint();
+  CHECK(sends==1 && SENT(Op,"sync") && SENT(Token,"") && SENT(Ref,"trip:00000001"));
+  CHECK(active("Pear") && label("Got Pear")<0 && !buzzes);
+  down(NULL,"select");
+  page("Pear","3","trip\t1\t4\nb00000002\tFruit\tLime\t2" R1 R3 R4,"1/5 here");STR(Hint,"EDIT");STR(Notice,"changed");STR(Action,B);
+  show();up(NULL,"select");paint();
+  CHECK(sends==1 && !ui.request && active("Pear") && label("Trip updated")<0 && !buzzes);
+  advance(60000);CHECK(sends==2 && SENT(Op,"sync") && SENT(Ref,"trip:00000001"));
+  connection(false);show();advance(70000);CHECK(sends==2 && !ui.request && !eligible());
+  finish_recovery();stop("setup");connection(false);
+  connection(true);open_trip=false;advance(800);sync_now();
+  page("Pear","3","trip\t0\t4" ALL,"1/5 here");STR(Hint,"EDIT");STR(Action,A);NUM(Token,61);show();sends=0;
+  advance(60000);CHECK(sends==1 && SENT(Op,"sync"));
+  page("Pear","3","trip\t0\t4" ALL,"1/5 here");STR(Hint,"EDIT");STR(Action,B);show();
+  advance(1000);paint();CHECK(is("expired") && !ui.token[0]);
+  advance(120000);CHECK(sends==1);
+  stop("setup");connection(false);
+}
+static void missing_ack(void){
+  open_trip=false;start(false);click("select");
+  advance(28999);CHECK(sends==1 && waiting==1 && !buzzes);
+  advance(1);paint();CHECK(sends==1 && !waiting && !eligible() && !buzzes && label("Queue stopped")>=0);
+  advance(1200);CHECK(sends==2 && SENT(Op,"sync") && SENT(Token,"recover"));
+  stop("setup");finish_recovery();
+}
+static void rejected_pick(void){
+  open_trip=false;burst(false);CHECK(sends==1 && waiting==3 && !buzzes);
+  page("Pear","3","trip\t0\t4" ALL,"1/5 here");STR(Hint,"EDIT");STR(Notice,"rejected");STR(Action,B);
+  show();CHECK(sends==1 && !waiting && !eligible() && !buzzes);
+  CHECK(active("Pear") && label("Change rejected")>=0 && label("Queue cleared")>=0 && label("1/5 here")>=0);
+  advance(800);click("select");CHECK(sends==2 && SENT(Op,"check") && SENT(Token,B) && SENT(Ref,"trip:00000001"));
+  stop("setup");finish_recovery();
+}
+static void rejected_keeps_prior_undo(void){
+  for(int mode=0;mode<3;mode++) {
+    open_trip=false;
+    if(mode==1) {
+      cart_page(A);move_key("down");click("select");
+      CHECK(sends==1 && SENT(Op,"return") && SENT(Ref,"trip-c:00000002"));
+      page("Bun","2","trip-c\t1\t3" CART1 CART2 CART3,"Cart 2/3");
+      STR(State,"cart");STR(Group,"Bread");
+    }else{
+      start(false);click("select");first(false);show();CHECK(eligible() && buzzes==1);
+      advance(700);click("select");
+      if(mode==0) {advance(630);click("select");CHECK(waiting==2);}
+      else {back(NULL,NULL);paint();click("select");CHECK(undo_pick.phase==DEFER);}
+      CHECK(sends==2 && SENT(Op,"check") && SENT(Ref,"trip:00000002"));
+      page("Lime","2","trip\t0\t3" NEXT,"2/5 here");
+    }
+    STR(Hint,"EDIT");STR(Notice,"rejected");STR(Action,C);STR(Undo,"Pear");show();
+    CHECK(eligible() && !strcmp(row(0),"Undo Pear") && !waiting && !ui.request && undo_pick.phase==CLOSED);
+    CHECK(active(mode==1?"Bun":"Lime") && label("Change rejected")>=0);
+    CHECK(sends==(mode==1?1:2) && buzzes==(mode==1?0:1));
+    if(mode==0)CHECK(label("Queue cleared")>=0);
+    advance(700);back(NULL,NULL);paint();CHECK(active("Undo Pear"));click("select");
+    CHECK(sends==(mode==1?2:3) && SENT(Op,"undo") && SENT(Token,C) && SENT(Ref,""));
+    stop("setup");finish_recovery();
+  }
+}
+static void rejected_last_undo(void){
+  open_trip=false;advance(800);sync_now();memset(&in,0,sizeof in);NUM(Seq,ui.seq);
+  STR(State,"done");STR(Title,"All collected");STR(Store,"Market");STR(Progress,"4/4 here");
+  STR(Hint,"EDIT");STR(Action,A);STR(Undo,"Pear");NUM(Token,60);show();sends=buzzes=0;
+  back(NULL,NULL);paint();click("select");CHECK(sends==1 && SENT(Op,"undo") && SENT(Token,A));
+  NUM(Seq,ui.seq);STR(Notice,"rejected");STR(Action,B);show();
+  CHECK(eligible() && label("All collected")>=0 && label("Change rejected")>=0 && sends==1 && !buzzes);
+  advance(700);back(NULL,NULL);paint();CHECK(active("Undo Pear"));click("select");
+  CHECK(sends==2 && SENT(Op,"undo") && SENT(Token,B));
+  stop("setup");finish_recovery();
+}
+static void invalid_rejection_notices(void){
+  for(int fault=0;fault<7;fault++) {
+    open_trip=false;start(false);
+    if(fault) {click("select");first(false);show();advance(700);}
+    click("select");const int sent_count=sends, haptics=buzzes;
+    if(fault)page("Lime","2","trip\t0\t3" NEXT,"2/5 here");
+    else page("Pear","3","trip\t0\t4" ALL,"1/5 here");
+    STR(Hint,"EDIT");STR(Notice,"rejected");STR(Action,C);STR(Undo,"Pear");
+    if(fault==1)STR(Undo,"Lime"); // Renames the prior Undo to the refused pick.
+    if(fault==2)STR(Notice,"reconciled");
+    if(fault==3)STR(Ref,"trip:00000002");
+    if(fault==4)NUM(Buzz,1);
+    if(fault==5)STR(Action,B);
+    if(fault==6)STR(Progress,"3/6 here"); // Valid window, but not the original counts.
+    show();CHECK(!eligible() && !waiting && !ui.request && sends==sent_count && buzzes==haptics);
+    CHECK(label("Change rejected")<0);
+    stop("setup");finish_recovery();
+  }
+}
+static void ordered_refresh_keeps_undo(void){
+  stop("setup");connection(true);open_trip=false;start(false);
+  click("select");first(false);show();CHECK(eligible() && buzzes==1);
+  advance(60000);CHECK(sends==2 && SENT(Op,"sync") && SENT(Ref,"trip:00000002"));
+  page("Lime","2","trip\t1\t3\nb00000003\tFruit\tBerry\t1 kg" R2 R4,"2/5 here");
+  STR(Hint,"EDIT");STR(Action,C);STR(Undo,"Pear");show();
+  CHECK(active("Lime") && focus()==1 && eligible() && buzzes==1 && !update_note);
+  back(NULL,NULL);paint();CHECK(active("Undo Pear"));click("select");
+  CHECK(sends==3 && SENT(Op,"undo") && SENT(Token,C) && SENT(Ref,""));
+  stop("setup");finish_recovery();connection(false);
+}
+static void store_choice(const char *title,const char *position,const char *mode,const char *action,const char *ref){
+  memset(&in,0,sizeof in);NUM(Seq,ui.seq);NUM(Token,500);STR(State,"stores");STR(Hint,"EDIT");
+  STR(Store,"Market");STR(Title,title);STR(Progress,position);STR(Route,mode);STR(Action,action);STR(Ref,ref);
+}
+static void store_picker(void){
+  open_trip=false;start(false);STR(Route,"yes");sync_now();NUM(Seq,ui.seq);show();
+  move_key("down");back(NULL,NULL);paint();move_key("down");
+  CHECK(active("Switch store") && !sends);click("select");
+  CHECK(sends==1 && SENT(Op,"stores") && SENT(Token,A) && SENT(Ref,"trip:00000002"));
+  // A press that starts before the picker arrives must not switch stores.
+  down(NULL,"select");store_choice("Far North Grocery and General Market District","2/3","choose",B,C);show();
+  up(NULL,"select");paint();CHECK(sends==1 && label("Select: change Pantry")>=0 && label("2/3")>=0);
+  move_key("up");CHECK(sends==2 && SENT(Op,"storePrev") && SENT(Token,B) && SENT(Ref,C));
+  store_choice("Market","1/3","current",C,D);show();advance(700);click("select");
+  CHECK(sends==2 && label("Current store")>=0);
+  back(NULL,NULL);paint();CHECK(sends==3 && SENT(Op,"storeBack") && SENT(Token,C) && SENT(Ref,D));
+  page("Lime","2","trip\t1\t4" ALL,"1/5 here");STR(Hint,"EDIT");STR(Action,D);STR(Route,"yes");show();
+  CHECK(active("Lime") && sends==3 && !buzzes);
+  back(NULL,NULL);paint();move_key("down");click("select");
+  store_choice("Store #19","2/3","choose",A,B);show();advance(700);click("select");
+  CHECK(sends==5 && SENT(Op,"switchStore") && SENT(Token,A) && SENT(Ref,B) && label("Updating Pantry...")>=0);
+  move_key("down");back(NULL,NULL);paint();CHECK(sends==5);
+  memset(&in,0,sizeof in);NUM(Seq,ui.seq);NUM(Token,500);STR(State,"clear");STR(Hint,"EDIT");STR(Action,C);
+  STR(Store,"Store #19");STR(Title,"Store clear");STR(Progress,"0/0 here");STR(Route,"yes");STR(Notice,"switched");show();
+  CHECK(sends==5 && !waiting && !eligible() && !buzzes && label("Store switched")>=0 && label("Store #19")>=0);
+  back(NULL,NULL);paint();move_key("down");CHECK(active("Switch store"));
+  stop("setup");finish_recovery();
+}
+static void store_picker_interruption(void){
+  for(int mode=0;mode<3;mode++) {
+    open_trip=false;start(false);STR(Route,"yes");sync_now();NUM(Seq,ui.seq);show();
+    back(NULL,NULL);paint();move_key("down");click("select");CHECK(sends==1 && SENT(Op,"stores"));
+    if(mode==0) {
+      store_choice("Store #19","2/3","choose",B,C);back(NULL,NULL);paint();
+      CHECK(sends==2 && SENT(Op,"sync") && SENT(Token,""));show();
+      CHECK(sends==2 && ui.request && !eligible()); // Late picker reply is inert.
+    }else{
+      store_choice("Store #19","2/3","choose",B,C);show();advance(700);click("select");
+      CHECK(sends==2 && SENT(Op,"switchStore"));
+      if(mode==1) {
+        memset(&in,0,sizeof in);STR(State,"ready");show();advance(1200);
+        CHECK(sends==3 && SENT(Op,"sync") && SENT(Token,"recover") && !eligible());
+        page("Pear","3","new-trip\t0\t4" ALL,"1/5 here");STR(Hint,"EDIT");STR(Action,D);
+        STR(Route,"yes");STR(Notice,"switchUncertain");show();
+        CHECK(!ui.request && !eligible() && !buzzes && label("Store rechecked")>=0 && label("Store switched")<0);
+      }else{
+        page("Pear","3","new-trip\t0\t4" ALL,"1/5 here");STR(Hint,"EDIT");STR(Action,D);
+        STR(Route,"yes");STR(Notice,"switched");STR(Group,"Fruit");STR(Undo,"Pear");show();
+        CHECK(is("invalid") && !ui.token[0] && !eligible() && !buzzes && sends==2);
+      }
+    }
+    stop("setup");finish_recovery();
+  }
+}
+// Replay the actual PKJS dictionaries with the final switch reply withheld
+// or the first validation/recovery reads broken. Only the watch knows why
+// it sent recover, and it must not treat a fresh view as a switch receipt.
+static void bridge_store_recovery(bool missing){
+  ui.seq=40;open_trip=false;sync_now();send_request(NULL);bridge_reply();
+  back(NULL,NULL);paint();move_key("down");click("select");CHECK(sends==2 && SENT(Op,"stores"));
+  bridge_reply();advance(700);click("select");CHECK(sends==3 && SENT(Op,"switchStore"));
+  if(missing)advance(30200);
+  else {
+    bridge_reply();CHECK(!eligible() && !ui.token[0] && lost_count==LOST_SWITCH);
+    CHECK(label("Verify store")>=0 && label("Invalid reply")<0 && !snapshot());
+    CHECK(label("Check store on phone")>=0 && label("Select: refresh")>=0);
+    advance(30000);CHECK(sends==3 && !ui.request);click("select");
+  }
+  CHECK(sends==4 && SENT(Op,"sync") && SENT(Token,"recover") && !eligible());
+  bridge_reply();
+  if(!missing) {
+    CHECK(!snapshot() && !ui.token[0] && !eligible() && lost_count==LOST_SWITCH);
+    CHECK(label("Verify store")>=0 && label("Invalid reply")<0);
+    CHECK(label("Check store on phone")>=0 && label("Select: refresh")>=0);
+    advance(30000);CHECK(sends==4 && !ui.request);click("select");
+    CHECK(sends==5 && SENT(Op,"sync") && SENT(Token,"recover"));bridge_reply();
+  }
+  CHECK(sends==(missing?4:5) && !ui.request && snapshot() && ui.route && !lost_count && !eligible() && !buzzes);
+  CHECK(label("Store rechecked")>=0 && label("Store switched")<0 && label("Store changed")<0 && label("Cart rechecked")<0);
+  CHECK(getchar()==EOF);
+}
+static void bridge_shared_flow(bool legacy,bool refuse){
+  ui.seq=40;open_trip=true;sync_now();send_request(NULL);CHECK(SENT(Op,"launch"));bridge_reply();
+  if(legacy) {
+    CHECK(label("Update sign-in?")>=0 && !ui.edit);
+    advance(700);move_key("up");CHECK(sends==2 && SENT(Op,"rememberShop") && SENT(Token,field(&in,MESSAGE_KEY_Hint)+1));
+    down(NULL,"up");bridge_reply();advance(800);up(NULL,"up");paint();
+    if(refuse){CHECK(sends==2 && is("invalid") && !ui.token[0] && !eligible() && getchar()==EOF);return;}
+    CHECK(sends==2 && label("Invalid reply")<0);
+  }
+  const int base=legacy?1:0;
+  CHECK(label("Shared trip")>=0 && label("affect everyone")>=0 && !eligible());
+  click("select");CHECK(sends==1+base);
+  advance(700);move_key("up");
+  CHECK(sends==2+base && SENT(Op,"allowShared") && SENT(Token,field(&in,MESSAGE_KEY_Action)) && !dict_find(&out,MESSAGE_KEY_Ref));
+  bridge_reply();
+  CHECK(active("Pears") && label("Shared")>=0);
+  back(NULL,NULL);paint();click("select");CHECK(sends==3+base && SENT(Op,"review"));bridge_reply();
+  advance(700);click("select");CHECK(sends==4+base && SENT(Op,"returnPick"));bridge_reply();
+  CHECK(label("Return to shared list?")>=0 && label("Carrots")>=0 && !buzzes);
+  advance(700);click("select");CHECK(sends==5+base && SENT(Op,"returnYes"));bridge_reply();
+  CHECK(sends==5+base && is("empty") && !waiting && buzzes==1 && !eligible() && label("Returned Carrots")>=0);
+  CHECK(getchar()==EOF);
+}
+static void shared_delayed(bool cancel){
+  open_trip=false;start(false);sync_now();NUM(Seq,ui.seq);STR(Shared,"ask");show();
+  CHECK(label("Up: allow shared")>=0 && label("Back: cancel")>=0);
+  advance(700);
+  if(cancel){back(NULL,NULL);paint();}else move_key("up");
+  CHECK(sends==1 && SENT(Op,cancel?"sharedBack":"allowShared"));
+  advance(1000);paint();
+  CHECK(label("Checking access...")>=0 && label("Back: cancel")<0 && label("Up: allow shared")<0);
+  back(NULL,NULL);paint();move_key("up");CHECK(sends==1 && ui.request);
+  if(cancel){
+    memset(&in,0,sizeof in);NUM(Seq,ui.seq);STR(State,"setup");show();CHECK(is("setup") && !ui.token[0]);
+  }else{
+    page("Pear","3","trip\t0\t4" ALL,"1/5 here");STR(Hint,"EDIT");STR(Action,B);STR(Shared,"yes");show();
+    CHECK(active("Pear") && label("Shared")>=0 && !ui.request);
+  }
+  CHECK(sends==1 && !buzzes);
+  stop("setup");finish_recovery();
+}
+static void shared_consent_and_return(void){
+  open_trip=false;start(false);sync_now();NUM(Seq,ui.seq);STR(Shared,"ask");
+  down(NULL,"up");show();up(NULL,"up");paint();
+  CHECK(!sends && label("Shared trip")>=0 && label("Up: allow shared")>=0);
+  advance(700);click("select");CHECK(!sends);
+  move_key("up");CHECK(sends==1 && SENT(Op,"allowShared") && SENT(Token,A) && SENT(Ref,""));
+  page("Pear","3","trip\t0\t4" ALL,"1/5 here");STR(Hint,"EDIT");STR(Action,B);STR(Shared,"yes");show();
+  CHECK(active("Pear") && label("Shared")>=0);
+  back(NULL,NULL);paint();click("select");CHECK(sends==2 && SENT(Op,"review"));
+  page("Pear","3","trip-c\t0\t3" CART1 CART2 CART3,"Cart 1/3");
+  STR(State,"cart");STR(Group,"Fruit");STR(Hint,"EDIT");STR(Action,C);STR(Shared,"yes");show();
+  advance(700);click("select");CHECK(sends==3 && SENT(Op,"returnPick") && SENT(Ref,"trip-c:00000001"));
+  for(int cancel=1;cancel>=0;cancel--) {
+    memset(&in,0,sizeof in);NUM(Seq,ui.seq);NUM(Token,60);STR(State,"returnConfirm");STR(Hint,"EDIT");
+    STR(Shared,"yes");STR(Action,D);STR(Ref,"trip-c:00000001");STR(Title,"Pear");STR(Store,"Market");STR(Qty,"3");
+    down(NULL,"select");show();up(NULL,"select");paint();click("select");
+    CHECK(sends==(cancel?3:5) && label("Return to shared list?")>=0 && label("Pear")>=0 && !buzzes);
+    if(cancel){
+      back(NULL,NULL);paint();CHECK(sends==4 && SENT(Op,"returnBack") && SENT(Token,D) && SENT(Ref,"trip-c:00000001"));
+      page("Pear","3","trip-c\t0\t3" CART1 CART2 CART3,"Cart 1/3");
+      STR(State,"cart");STR(Group,"Fruit");STR(Hint,"EDIT");STR(Action,C);STR(Shared,"yes");show();
+      advance(700);click("select");CHECK(sends==5 && SENT(Op,"returnPick"));
+    }
+  }
+  advance(700);move_key("down");click("select");
+  CHECK(sends==6 && SENT(Op,"returnYes") && SENT(Token,D) && SENT(Ref,"trip-c:00000001"));
+  advance(700);click("select");CHECK(sends==6 && waiting==1);
+  page("Bun","2","trip-c\t0\t2" CART2 CART3,"Cart 1/2");
+  STR(State,"cart");STR(Group,"Bread");STR(Hint,"EDIT");STR(Action,B);STR(Shared,"yes");
+  STR(Ref,"trip-c:00000001");NUM(Buzz,1);show();CHECK(!waiting && active("Bun") && buzzes==1);
+  stop("setup");finish_recovery();
+}
+static void shared_return_label(void){
+  open_trip=false;start(false);sync_now();page("Pear","3","trip-c\t0\t3" CART1 CART2 CART3,"Cart 1/3");
+  STR(State,"cart");STR(Hint,"EDIT");STR(Action,A);STR(Shared,"yes");show();
+  advance(700);click("select");CHECK(SENT(Op,"returnPick"));
+  memset(&in,0,sizeof in);NUM(Seq,ui.seq);NUM(Token,60);STR(State,"returnConfirm");STR(Hint,"EDIT");
+  STR(Shared,"yes");STR(Action,B);STR(Ref,"trip-c:00000001");STR(Title,"Pear");STR(Store,"Market");STR(Qty,"3");show();
+  CHECK(label("Return to shared list?")>=0 && label("Select: return")>=0 && label("Select: confirm")<0);
+  stop("setup");finish_recovery();
+}
+static void clear_route(const char *route,const char *action){
+  memset(&in,0,sizeof in);NUM(Seq,ui.seq);NUM(Token,500);STR(State,"clear");STR(Hint,"EDIT");STR(Action,action);
+  STR(Store,"Market");STR(Title,"Store clear");STR(Progress,"1/1 here");STR(Route,route);
+  if(!strcmp(route,"direct"))STR(Group,"North Market");
+}
+static void store_clear_shortcut(void){
+  for(int direct=0;direct<2;direct++) {
+    open_trip=false;start(false);sync_now();clear_route(direct?"direct":"pick",A);
+    down(NULL,"select");show();up(NULL,"select");paint();CHECK(!sends);
+    CHECK(label(direct?"Select: switch store":"Select: choose store")>=0);
+    if(direct)CHECK(label("North Market")>=0);
+    advance(700);click("select");
+    CHECK(sends==1 && SENT(Op,direct?"switchNext":"stores") && SENT(Token,A) && SENT(Ref,""));
+    click("select");CHECK(sends==1);
+    if(direct) {
+      advance(30200);CHECK(sends==2 && SENT(Op,"sync") && SENT(Token,"recover"));
+      clear_route("direct",B);STR(Notice,"reconciled");show();CHECK(label("Store rechecked")>=0 && !buzzes);
+      advance(700);click("select");CHECK(sends==2); // No shortcut behind a recovery banner.
+    }else{
+      store_choice("North Market","2/3","choose",B,C);show();click("select");CHECK(sends==1);
+      back(NULL,NULL);paint();CHECK(sends==2 && SENT(Op,"storeBack") && SENT(Ref,C));
+      clear_route("pick",D);show();CHECK(!buzzes && label("Select: choose store")>=0);
+    }
+    stop("setup");finish_recovery();
+  }
+}
+static void store_clear_waits_for_paint(bool direct,bool receipt,bool hold){
+  open_trip=false;start(false);
+  if(receipt){
+    sync_now();page("Pear","3","trip\t0\t1" R1,"0/1 here");STR(Hint,"EDIT");STR(Action,A);STR(Route,"yes");show();
+    click("select");CHECK(sends==1 && SENT(Op,"check"));
+    clear_route(direct?"direct":"pick",B);ack(B,"Pear","trip:00000001",false);show();
+    CHECK(eligible() && buzzes==1 && label("Got Pear")>=0);
+  }else{
+    sync_now();clear_route(direct?"direct":"pick",B);STR(Notice,"changed");show();
+    CHECK(!buzzes && label("Trip updated")>=0);
+  }
+  const char *hint=direct?"Select: switch store":"Select: choose store";
+  CHECK(label(hint)<0);
+  // Timers can expire without the dirty layer having painted the new hint.
+  advance(4500);CHECK(!update_note && !confirmation[0] && label(hint)<0);
+  int before=sends;
+  if(hold){
+    CHECK(receipt && eligible());down(NULL,"select");advance(HOLD_MS+1);up(NULL,"select");
+    CHECK(sends==before+1 && SENT(Op,"undo") && SENT(Token,B) && SENT(Ref,""));
+  }else{
+    down(NULL,"select");advance(70);up(NULL,"select");CHECK(label(hint)<0 && sends==before);
+    down(NULL,"select");paint();CHECK(label(hint)>=0);up(NULL,"select");CHECK(sends==before);
+    advance(700);click("select");
+    CHECK(sends==before+1 && SENT(Op,direct?"switchNext":"stores") && SENT(Token,B) && SENT(Ref,""));
+  }
+  stop("setup");finish_recovery();
+}
+static void route_menu_does_not_retarget_refresh(void){
+  open_trip=false;start(false);STR(Route,"yes");sync_now();NUM(Seq,ui.seq);show();
+  click("select");back(NULL,NULL);paint();move_key("down");move_key("down");
+  CHECK(active("Refresh") && label("Switch store")<0 && waiting==1);
+  first(false);STR(Route,"yes");show();CHECK(!waiting && active("Refresh") && label("Switch store")<0);
+  click("select");CHECK(sends==2 && SENT(Op,"sync") && SENT(Token,""));
+  stop("setup");finish_recovery();
+}
 int main(int argc,char **argv){
   if(argc==3 && !strcmp(argv[1],"--bridge")){bridge_wait(argv[2]);return 0;}
+  if(argc==3 && !strcmp(argv[1],"--bridge-store-recovery")){bridge_store_recovery(!strcmp(argv[2],"lost"));return 0;}
+  if(argc==2 && !strcmp(argv[1],"--bridge-shared-flow")){bridge_shared_flow(false,false);return 0;}
+  if(argc==2 && !strcmp(argv[1],"--bridge-legacy-shared")){bridge_shared_flow(true,false);return 0;}
+  if(argc==2 && !strcmp(argv[1],"--bridge-legacy-refusal")){bridge_shared_flow(true,true);return 0;}
+  if(argc==3 && !strcmp(argv[1],"--shared-delayed")){shared_delayed(!strcmp(argv[2],"cancel"));return 0;}
+  if(argc==2 && !strcmp(argv[1],"--shared-return-label")){shared_return_label();return 0;}
+  if(argc==4 && !strcmp(argv[1],"--clear-feedback")){
+    store_clear_waits_for_paint(!strcmp(argv[2],"direct"),strcmp(argv[3],"note")!=0,!strcmp(argv[3],"undo"));return 0;
+  }
+  if(argc==2 && !strcmp(argv[1],"--idle")){idle_shopping();return 0;}
+  if(argc==2 && !strcmp(argv[1],"--missing-ack")){missing_ack();return 0;}
+  if(argc==2 && !strcmp(argv[1],"--rejected")){rejected_pick();return 0;}
+  if(argc==2 && !strcmp(argv[1],"--rejected-prior")){rejected_keeps_prior_undo();return 0;}
+  if(argc==2 && !strcmp(argv[1],"--rejected-last")){rejected_last_undo();return 0;}
+  if(argc==2 && !strcmp(argv[1],"--stores")){store_picker();return 0;}
+  if(argc==2 && !strcmp(argv[1],"--store-interruption")){store_picker_interruption();return 0;}
+  if(argc==2 && !strcmp(argv[1],"--route-menu")){route_menu_does_not_retarget_refresh();return 0;}
+  if(argc==2 && !strcmp(argv[1],"--shared")){shared_consent_and_return();return 0;}
+  if(argc==2 && !strcmp(argv[1],"--clear-shortcut")){store_clear_shortcut();return 0;}
   saved_launch();
+  if(argc==2 && !strcmp(argv[1],"--legacy-upgrade"))return 0;
   if(argc==2 && !strcmp(argv[1],"--juice-cheese")){juice_cheese();puts("Juice/cheese grouping passed");return 0;}
   if(argc==2 && !strcmp(argv[1],"--sticky")){sticky_movement();puts("Sticky scrolling passed");return 0;}
   if(argc==2 && !strcmp(argv[1],"--glide-contrast")){glide_contrast();puts("Glide contrast passed");return 0;}
@@ -1359,6 +1718,23 @@ int main(int argc,char **argv){
   juice_cheese();
   compact_text();
   consistent_rows();
+  rejected_pick();
+  rejected_keeps_prior_undo();
+  rejected_last_undo();
+  invalid_rejection_notices();
+  ordered_refresh_keeps_undo();
+  store_picker();
+  store_picker_interruption();
+  route_menu_does_not_retarget_refresh();
+  shared_consent_and_return();
+  shared_delayed(false);shared_delayed(true);shared_return_label();
+  store_clear_shortcut();
+  for(int d=0;d<2;d++){
+    for(int r=0;r<2;r++)store_clear_waits_for_paint(d,r,false);
+    store_clear_waits_for_paint(d,true,true);
+  }
+  missing_ack();
+  idle_shopping();
   sync_now();page("Pear","3","trip\t0\t4" ALL,"1/5 here");show();
   CHECK(active("Pear") && label("3")>=0 && label("Lime")>=0 && label("Berry")>=0 && label("Bun")==-1);
   CHECK(label("Market")>=0 && label("Fruit")>=0 && label("1/5 here")>=0 && label("View only")>=0);
@@ -1434,7 +1810,7 @@ int main(int argc,char **argv){
       case 5:connection(false);connection(true);break;
       case 6:dropped(1,NULL);break;
       case 7:out_failed(&out,1,NULL);break;
-      case 8:advance(67000);break;
+      case 8:advance(29000);break;
       case 9:STR(State,"unknown");NUM(Seq,ui.seq);show();break;
     }
     paint();CHECK(!ui.request && !eligible() && sends==2 && label("Queue stopped")>=0);

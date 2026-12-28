@@ -4,7 +4,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-5ZFY8K+Kdhz0dwI6vSrG6Wj5XVx9y8be2xfntuzZ5Fg='; style-src 'sha256-1o5/WQEo6LWInhxrkApfwfgisuIDChHjjULHAhGintQ='; base-uri 'none'; form-action 'none'; frame-src 'none'; connect-src 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-001dn8KsjeHjFfRrd+NG/MWMOQbKAkjeQQcsHxIT4+Q='; style-src 'sha256-1o5/WQEo6LWInhxrkApfwfgisuIDChHjjULHAhGintQ='; base-uri 'none'; form-action 'none'; frame-src 'none'; connect-src 'none'">
 <title>Pantry · Connect Nextcloud</title>
 <style>
 :root {
@@ -97,26 +97,27 @@ fieldset { min-width:0; border:0; padding:0; margin:0; }
 <section hidden id="approval">
 <p>Check the address above and compare this code with your watch.</p>
 <strong id="code" dir="ltr"></strong>
-<p class="scope" id="cartScope"><strong>Cart access</strong> lets Pantry read your account ID and trip, add items, return selected cart items and undo your last watch addition.</p>
+<p class="scope" id="cartScope"><strong>Cart access</strong> lets Pantry read your account ID and trip, add items, return selected cart items, undo your last watch addition and switch planned stores in Pantry. On a shared trip, cart and store changes affect everyone. Approve shared shopping on your watch before making shared edits.</p>
 <p class="scope">If the code matches and you agree, press <strong>Select</strong> on your watch. Press <strong>Back</strong> to cancel.</p>
 <button id="proceed" disabled>I approved on my watch</button>
 </section>
 <section hidden id="credentials">
 <fieldset id="access" disabled>
-<p class="safety">Use a separate account with no private data and a dedicated, revocable app password, not your main password. Item labels may appear in diagnostics. Access lasts up to 4 hours. Only the owner of a solo trip can shop. Edit on your phone between watch actions, not at the same time. Don’t share the trip or switch stores.</p>
+<p class="safety">Use a separate account with no private data and a dedicated, revocable app password, not your main password. Item labels may appear in diagnostics. Access lasts up to 4 hours. Open or join the trip in Pantry first. Avoid editing the same item or switching stores at the same time as another shopper. Change items or stores on your phone between watch actions, then refresh the watch.</p>
 <label for="login">Nextcloud username</label>
 <input id="login" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="128">
 <label for="pass">App password</label>
 <input id="pass" type="password" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="256">
-<p class="scope">By signing in, you let Pantry read your account ID and trip and let your watch add items, return selected cart items and undo your last addition.</p>
+<p class="scope">By signing in, you let Pantry read your account ID and trip and let your watch add items, return selected cart items and undo your last addition. A deliberate watch choice can also change the active store for the trip.</p>
 <p class="safety" id="privacy">This saves your address, account and dedicated, revocable app password in the official Pebble app’s private phone preferences in plain text, not a vault. Backups can copy it; updates with the same app ID can read it. Install only trusted updates. Use Forget to remove it from this phone.</p>
-<p class="scope">Start an eligible solo trip in Nextcloud first. Future solo trips open ready to shop: anyone using this watch can add, return or undo. Signing in never changes the cart.</p>
+<p class="scope">Future solo trips open ready to shop: anyone using this watch can add, return, undo or select a planned store. On shared trips, the watch asks first, and a shared cart return needs named confirmation. Signing in never changes the cart or active store.</p>
 <button id="connect">Sign in and save</button>
 </fieldset>
 </section>
 <section hidden id="returning">
-<p class="safety">Use only your own limited account. Access lasts up to 4 hours. Item labels may appear in diagnostics. Only shop on a solo trip. Don’t switch stores or edit on your phone during watch actions.</p>
+<p class="safety">Use only your own limited account. Access lasts up to 4 hours. Item labels may appear in diagnostics. Wait for watch actions to finish before changing items or stores on your phone, then refresh the watch.</p>
 <p class="scope" id="restoreScope"></p>
+<p class="scope">A deliberate watch choice can change the active store. On a shared trip, cart and store changes affect everyone. Approve shared shopping on your watch before making shared edits.</p>
 <button id="restore" disabled>Sign in</button>
 </section>
 <section hidden id="finish">
@@ -211,7 +212,7 @@ function saveResult(code) {
       code === 'save:noStorage' ? 'Phone storage was unavailable. No sign-in was saved by this request. Check session.' :
       'Couldn’t confirm saving. Check session for a saved sign-in, or revoke the app password in Nextcloud if unsure.');
   }
-  var why = {none:'Start a solo trip in Nextcloud and try again.',solo:'This trip isn’t eligible for solo shopping.',
+  var why = {none:'Start or join a trip in Pantry and try again.',solo:'This trip isn’t eligible for shopping.',
     cancelled:'Setup was cancelled.',closed:'The trip closed during setup.',auth:errors.auth,expired:errors.expired,
     offline:errors.offline,timeout:errors.timeout,invalid:'Nextcloud did not return a valid trip.'};
   lock();

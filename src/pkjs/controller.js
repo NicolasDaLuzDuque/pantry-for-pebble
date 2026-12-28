@@ -94,13 +94,14 @@ module.exports = function controller(env, notify) {
   }
   function bound(active, identity) {
     function guard(fn) {
+      var write = fn === active.change || fn === active.advance;
       return function(){
         var args = Array.prototype.slice.call(arguments), done = args.pop();
         if (active !== port) return;
         var stop = ended();
         if (stop) return done(stop);
         var turn = overrun;
-        if (turn && turn(fn === active.change)) return;
+        if (turn && turn()) return;
         args.push(function(error,data) {
           if (active !== port || turn !== overrun) return;
           var stop = ended();
@@ -110,18 +111,18 @@ module.exports = function controller(env, notify) {
             if (expectedUser && (!data || data.id !== expectedUser)) return done('auth');
             if (identity && data) identity(data.id);
           }
-          // Let the reader validate denial and membership first, even if a
-          // timer was suspended. Every next request is separately guarded.
-          if (fn === active.change && (!error || error === 'timeout' || error === 'offline') && turn && turn()) return;
+          // A suspended timer cannot turn a late positive reply into a receipt.
+          if (write && (!error || error === 'rejected') && turn && turn()) return;
           done(error,data);
         });
         // The saved-record bridge and operation budget check run above.
         // Sample again immediately before dispatch, including for a POST.
         if (expired()) return done('expired');
+        if (turn && write) turn.submitted();
         fn.apply(active,args);
       };
     }
-    return {close:active.close, get:guard(active.get), change:guard(active.change),
+    return {close:active.close, get:guard(active.get), change:guard(active.change), advance:guard(active.advance),
       overdue:function(){return overrun && overrun();}};
   }
   function stopDeadline() {
@@ -373,7 +374,7 @@ module.exports = function controller(env, notify) {
           reset(); notify({State:'setup'}); return reply('blocked');
         }
         expectedUser = stored.uid;
-        if (!gate.edit) boundRecord = JSON.stringify(stored);
+        boundRecord = JSON.stringify(stored);
         input = {base:stored.base,login:stored.login,pass:stored.pass,consent:true,
           editConsent:gate.edit,returns:gate.edit};
       }
@@ -408,6 +409,7 @@ module.exports = function controller(env, notify) {
     }
     var account = result.record, shopping = account.v === 2 || !!scope;
     var issued = remember ? auto.issued : null;
+    var approvedStore = scope ? auto.activeStore : undefined;
     if (scope) {
       // Promotion consumes the local ticket, not the read session's age.
       // A new connection and editor must observe the exact approved scope.
@@ -421,7 +423,8 @@ module.exports = function controller(env, notify) {
       else startAccess(since,false);
     }
     if (expired()) { reset(); return reply({State:'expired'}); }
-    auto = {raw:JSON.stringify(account),opening:true,promoting:!!scope,seq:seq,remember:remember,issued:issued};
+    auto = {raw:JSON.stringify(account),opening:true,promoting:!!scope,seq:seq,remember:remember,issued:issued,
+      savedShopping:account.v === 2 || remember === true};
     expectedUser = account.uid;
     var active = port = transport(env,account.base,shopping);
     active.open(function(state){
@@ -433,16 +436,20 @@ module.exports = function controller(env, notify) {
         reset(); return reply({State:state === 'verified' ? 'blocked' : state});
       }
       editing = shopping;
-      reader = editing ? require('./editor')(bound(active),function(){return challenge(null,null).event;},nextToken,scope) : client(bound(active),{
-        observe:function(session,uid,scope){ auto.scope = scope; },
+      reader = editing ? require('./editor')(bound(active),function(){return challenge(null,null).event;},nextToken,scope,approvedStore) : client(bound(active),{
+        observe:function(session,uid,scope){ auto.scope = scope; auto.activeStore = session.activeStoreId; },
         capture:function(){}
       },nextToken);
-      watch('sync',reply);
+      watch('sync',reply,undefined,undefined,seq);
     });
   }
   function watch(op, reply, token, ref, seq) {
+    var switchRequest = op === 'switchStore' || op === 'switchNext';
+    var picker = switchRequest || ['stores','storeNext','storePrev','storeBack'].indexOf(op) >= 0;
+    var sharedGate = op === 'allowShared' || op === 'sharedBack';
+    var sharedReturn = ['returnPick','returnBack','returnYes'].indexOf(op) >= 0;
     if (['launch','shop','rememberShop','sync','cancel','disconnect','approve','approveCart','check','return','undo',
-         'list','review','prev','next'].indexOf(op) < 0) return reply({State:'stale'});
+         'list','review','prev','next'].indexOf(op) < 0 && !picker && !sharedGate && !sharedReturn) return reply({State:'stale'});
     if (op === 'launch') {
       if (token !== undefined || ref !== undefined) return reply({State:'stale'});
       if (expired()) { if (saving) saveFailed('expired'); else reset(false,'expired'); }
@@ -455,21 +462,26 @@ module.exports = function controller(env, notify) {
         endAccess(true);
         return launch(reply,null,seq);
       }
-      if (reader && !auto && (!expectedUser || (boundRecord && !editing))) {
+      var unresolved = editing && reader && reader.unresolved();
+      var liveRoute = editing && reader && reader.routing();
+      if (unresolved || liveRoute) {
+        var endedEdit = ended();
+        if (endedEdit) { reset(false,endedEdit); return reply({State:endedEdit}); }
+      }
+      if ((reader && !auto && (!expectedUser || (boundRecord && !editing))) ||
+          ((unresolved || liveRoute) && (boundRecord || (auto && auto.savedShopping)))) {
         // Never substitute a different saved login. Revalidate a live
         // shopping session on its own transport, scope and original clock.
         stopDeadline();
         if (editing) {
           if (!port.interrupt()) { reset(); return reply({State:'blocked'}); }
-          var fresh = reader.reopen();
-          if (!fresh) { reset(); return reply({State:'unknown'}); }
-          reader = fresh;
+          reader = reader.reopen();
           reopening = true;
         } else {
           if (!port.viewOnly()) { reset(); return reply({State:'blocked'}); }
           reader.interrupt();
         }
-        return watch('sync',reply);
+        return watch('sync',reply,undefined,undefined,seq);
       }
       // Reopen against current server state with a fresh transport and
       // actions, but keep the fixed deadline of still-live phone access.
@@ -502,61 +514,70 @@ module.exports = function controller(env, notify) {
     if ((reopening || (auto && auto.opening)) && deadline !== undefined) return reply({State:'busy'});
     if (!reader) return reply({State:'setup'});
     if (auto && (op === 'sync' || op === 'next' || op === 'prev' || op === 'list' || op === 'review')) auto.ticket = null;
-    if (ended()) { reset(); return reply({State:'replaced'}); }
+    var reason = ended();
+    if (reason) { reset(false,reason); return reply({State:reason}); }
+    // Nothing else may reply on the Seq of an operation still being settled.
+    if (overrun && seq !== undefined && overrun.seq === seq) return;
     // A watch that lost its write reply has already dropped the queue.
-    // Supersede even an in-flight precheck before starting a fresh read.
+    // Supersede the old request before starting a fresh read.
     var lost = editing && op === 'sync' && token === 'recover';
     if (lost) {
       stopDeadline();
-      var malformed = reader.interrupt(ref);
+      reader.interrupt(ref);
       if (!port.interrupt()) { reset(); return reply({State:'blocked'}); }
-      if (malformed) return reply({State:'invalid'});
     } else if (deadline !== undefined) return reply({State:'busy'});
-    var editRequest = editing && (op === 'check' || op === 'undo' || op === 'return');
-    var submitted = false, recovering = false;
+    var editRequest = editing && (op === 'check' || op === 'undo' || op === 'return' || op === 'returnYes' || switchRequest);
+    var submitted = false, recovering = lost;
     function transient(state) {
       stopDeadline();
       if (expired()) return deliver({State:'expired'});
-      var invalid = reader.interrupt(null,editRequest && !submitted);
+      reader.interrupt(null,editRequest && !submitted);
       if (!port.interrupt()) return deliver({State:'blocked'});
-      if (invalid) return deliver({State:'invalid'});
       if (recovering) return deliver({State:submitted ? 'unknown' : state});
       // A single, independent GET-only pass. Never re-enter the edit path.
       recovering = true;
       budget(false);
-      reader.run('sync',deliver);
+      reader.run('sync',deliver,undefined,undefined,seq);
     }
     function budget(write) {
-      var start = now();
+      var start = now(), max = write ? 8000 : 18000;
       function timeout() {
         if (overrun !== checkTime) return;
         if (editing && !reopening && !(auto && auto.opening)) return transient('timeout');
         reset();
         reply({State:'timeout'});
       }
-      function checkTime(post) {
+      function checkTime() {
         var age = now()-start;
-        if (age < 0 || age >= (write && submitted ? 45000 : 18000)) { timeout(); return true; }
-        if (post) submitted = true;
+        if (age < 0 || age >= max) { timeout(); return true; }
         return false;
       }
+      checkTime.submitted = function(){ submitted = true; };
+      checkTime.seq = seq;
       overrun = checkTime;
-      deadline = env.setTimeout(timeout,write?45000:18000);
+      deadline = env.setTimeout(timeout,max);
     }
     if (op === 'sync' || editRequest) budget(editRequest);
-    if (!editing && (op === 'check' || op === 'undo' || op === 'return')) return reply({State:'stale'});
+    if (!editing && (op === 'check' || op === 'undo' || op === 'return' || picker || sharedGate || sharedReturn)) return reply({State:'stale'});
     function deliver(page) {
+      if (op === 'sharedBack' && page.State === 'setup') disconnect();
+      if (switchRequest && page.refreshStore) return transient('unknown');
       if (reopening) {
         reopening = false;
         if (!page.Title || page.Hint !== 'EDIT') { reset(); return reply(page); }
         page.Hint = 'SHOP';
       }
       if (auto && auto.opening && !page.Title) { reset(); return reply(page); }
-      if (editing && (page.State === 'offline' || page.State === 'timeout') && !recovering)
+      if (editing && (page.State === 'offline' || page.State === 'timeout' || page.State === 'unknown') && !recovering)
         return transient(page.State);
       stopDeadline();
-      if (recovering && submitted && (page.State === 'offline' || page.State === 'timeout')) page = {State:'unknown'};
-      if (lost && page.Title && page.Hint === 'EDIT') page.Notice = 'reconciled';
+      // If the advance may have landed, an invalid follow-up snapshot is
+      // an unresolved switch, not a validation error before submission.
+      if (recovering && submitted && (page.State === 'offline' || page.State === 'timeout' ||
+          (switchRequest && (page.State === 'stale' || page.State === 'invalid')))) page = {State:'unknown'};
+      if (!switchRequest && (page.Notice === 'switched' || page.Notice === 'switchRejected')) page.Notice = 'switchUncertain';
+      if (lost && page.Title && page.Hint === 'EDIT' && ['storeChanged','switchUncertain','membersChanged'].indexOf(page.Notice)<0)
+        page.Notice = 'reconciled';
       if (recovering && page.Title && page.Hint === 'EDIT') {
         if (editRequest && !submitted) page.Notice = 'skipped';
         else if (!page.Notice) page.Notice = 'online';
@@ -564,7 +585,7 @@ module.exports = function controller(env, notify) {
       if (editing && ['solo','replaced','closed'].indexOf(page.State) >= 0) reset();
       if (page.State === 'auth' || page.State === 'expired' || page.State === 'blocked') reset();
       if (auto && auto.opening && editing && page.Title && page.Hint === 'EDIT') {
-        // Persist consent only after a fresh scoped solo snapshot. No cart
+        // Persist base consent only after a fresh scoped snapshot. No cart
         // mutation, token, scope, timestamp or receipt belongs in preferences.
         if (auto.remember) {
           var age = now()-auto.issued;
@@ -589,8 +610,8 @@ module.exports = function controller(env, notify) {
       }
       reply(page);
     }
-    if (editing) reader.run(op,deliver,token,ref);
-    else reader.run(op,deliver,null,false,ref);
+    if (editing) reader.run(op,deliver,token,ref,seq);
+    else reader.run(op,deliver,null,ref);
   }
   return {watch:watch,config:config};
 };

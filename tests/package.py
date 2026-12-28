@@ -41,11 +41,12 @@ with ZipFile(pbw) as archive:
     assert len(menu) == 1 and menu[0]['type'] == 'bitmap'
     source_icon = (Path('resources') / menu[0]['file']).read_bytes()
     assert source_icon.startswith(png) and unpack_from('>II', source_icon, 16) == (25, 25)
-    assert info['versionLabel'] == '0.8.8', f"Expected 0.8.8 PBW, got {info['versionLabel']}"
-    assert all(t in binary for t in (b'Refreshing...', b'Checking access...'))
+    assert info['versionLabel'] == '0.10.0', f"Expected 0.10.0 PBW, got {info['versionLabel']}"
+    assert all(t in binary for t in (b'Refreshing...', b'Checking access...', b'Change rejected'))
     assert all(text in binary for text in [b'approve',b'cancel',b'Compare code',b'Back: cancel',b'approveCart',b'Add, return and undo',b'Select: approve',b'Adding...',b'Undoing...',b'Verify cart'])
     assert all(text in binary for text in [b'launch',b'Update sign-in?',b'No saved login',b'Saved login invalid',b'Storage unavailable'])
-    assert all(t in binary for t in (b'rememberShop', b'SHOP', b'Up: allow cart', b'Back: view only', b'Now and on future'))
+    assert all(t in binary for t in (b'rememberShop', b'SHOP', b'Up: allow cart', b'Back: view only', b'Now and on future trips',
+                                     b'Switch planned stores', b'Shared trips ask again'))
     assert all(t not in binary for t in (b'Enable cart', b'Remember shopping access', b'Select: remember'))
     assets = binary + archive.read('pebble-js-app.js') + archive.read('pebble-js-app.js.map') + archive.read('settings.html')
     assert all(term not in assets.lower() for term in [b'demo',b'notrip',b'fixture.js',b'avocado',b'lemons'])
@@ -55,8 +56,25 @@ with ZipFile(pbw) as archive:
     assert all(label in page and label in binary for label in [b'Cart access', b'Compare code'])
     assert not any(label in page for label in [b'checkbox', b'.checked', b'Allow cart edits', b'READ ONLY'])
     assert b'Future solo trips open ready to shop' in page
+    assert b'switch planned stores in Pantry' in page
+    assert b'Approve shared shopping on your watch' in page
     assert all(term not in page for term in (b'Remember shopping access', b'View trip', b'Enable cart'))
     script = archive.read('pebble-js-app.js')
+    lines = [line.strip() for line in script.splitlines()]
+    assert [line for line in lines if re.search(rb"(['\"`])POST\1", line, re.I)] == [
+        b"requestOCS('POST',path,done,body);",
+        b"function refusal(code) { return method === 'POST' && [400,404,409,422].indexOf(code) >= 0; }",
+    ]
+    assert [line for line in lines if re.search(rb'\bpost\(',line)] == [
+        b"post(house,session,'/items/'+item+'/'+op,done);",
+        b"post(house,session,'/advance',done,JSON.stringify({storeId:store}));",
+        b'function post(house,session,suffix,done,body) {',
+    ]
+    assert all(t in binary and t in script for t in (b'stores',b'storePrev',b'storeNext',b'storeBack',b'switchStore'))
+    assert all(t in binary for t in (b'Switch store',b'Current store',b'Select: change Pantry',b'Store rechecked'))
+    assert all(t in binary and t in script for t in (b'allowShared',b'sharedBack',b'returnPick',b'returnYes',b'returnBack',b'switchNext'))
+    assert all(t in binary for t in (b'Shared trip', b'Up: allow shared', b'Return to shared list?', b'Select: return\0',
+                                     b'Switch for everyone to', b'Select: switch store\0', b'Select: choose store\0'))
     assert all(term in page and term in script for term in (b'connectSave', b'phone-v1', b'saveStatus'))
     assert all(term not in page + script for term in (b"'saveShop'", b"'shop-v2'", b'stageSave'))
     assert b'saveFailed' in script and b'saveFailed' in binary
@@ -102,7 +120,7 @@ with ZipFile(pbw) as archive:
     assert all(text in binary for text in [b'Returning %s',b'Returned %s',b'Select to return',b'Cannot return'])
     assert b'cart-v2' in archive.read('pebble-js-app.js') and b'cart-v2' in archive.read('settings.html')
     assert b'reviewed =' not in archive.read('pebble-js-app.js')
-    keys = 'Op Seq Token State Store Group Title Qty Progress Hint Buzz Undo Action Rows Ref Notice'.split()
+    keys = 'Op Seq Token State Store Group Title Qty Progress Hint Buzz Undo Action Rows Ref Notice Route Shared'.split()
     assert info['messageKeys'] == info['appKeys'] == {key: i for i, key in enumerate(keys, 10000)}
     assert all(text in binary for text in [b'Queue stopped',b'Finishing...',b'Adding %s',b'Select to add'])
     assert emery['application']['size'] == len(binary)

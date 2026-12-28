@@ -71,8 +71,17 @@ test('saved sign-in is part of the same app, not an installer or a diagnostic',(
     assert.match(markup,new RegExp('<[^>]*id="'+id+'"[^>]*hidden|<[^>]*hidden[^>]*id="'+id+'"'));
   for(const label of ['Sign in and save','Use saved sign-in','Forget and disconnect'])assert.ok(markup.includes(label));
 });
-test('release metadata declares version 0.8.8',()=>{
-  assert.equal(require('../package.json').version,'0.8.8');
+test('shared shopping preview declares version 0.10.0 and appends only Shared',()=>{
+  const {version,pebble}=require('../package.json');
+  assert.equal(version,'0.10.0');
+  assert.equal(pebble.uuid,'a4ad7e26-caac-44ff-82b5-6115509b0424');
+  assert.deepEqual(pebble.messageKeys,['Op','Seq','Token','State','Store','Group','Title','Qty','Progress',
+    'Hint','Buzz','Undo','Action','Rows','Ref','Notice','Route','Shared']);
+});
+test('settings explain store switching and separate on-watch consent for shared trips',()=>{
+  assert.match(html,/switch (?:planned )?stores in Pantry/i);
+  assert.match(html,/shared trip.*everyone/i);
+  assert.match(html,/approve shared shopping on (?:the|your) watch/i);
 });
 test('setup and save receipt disclose the four-hour maximum without implying a saved session',()=>{
   assert.equal((html.match(/Access lasts up to 4 hours/g)||[]).length,4);
@@ -97,9 +106,9 @@ test('one shopping setup, cart scope before approval and at deliberate sign-in',
   assert.doesNotMatch(html,/\b(?:preset|sample|noTrip)\b/);
   for(const id of ['approval','credentials','finish'])assert.match(markup,new RegExp('<section hidden id="'+id+'"'));
   const note=markup.split('id="access" disabled')[1].split('id="login"')[0];
-  for(const phrase of [/separate account/i,/no private data/i,/dedicated/i,/revocable app password/i,/main password/i,/item labels/i,/diagnostics/i,/4 hours/,/solo/i])assert.match(note,phrase);
-  assert.match(note,/owner/i);assert.match(note,/phone.*between.*watch/i);
-  assert.match(note,/not.*same time/i);assert.match(note,/don.t share.*switch stores/i);
+  for(const phrase of [/separate account/i,/no private data/i,/dedicated/i,/revocable app password/i,/main password/i,
+    /item labels/i,/diagnostics/i,/4 hours/,/open or join/i,/avoid.*same time as another shopper/i])assert.match(note,phrase);
+  assert.match(note,/stores on your phone between watch actions.*refresh the watch/i);
   assert.match(markup,/role="status"/);
   const digest=require('node:crypto').createHash('sha256').update(html.split('<script>')[1].split('</script>')[0]).digest('base64');
   assert.ok(html.includes(`script-src 'sha256-${digest}'`),'settings script must be hash-pinned');

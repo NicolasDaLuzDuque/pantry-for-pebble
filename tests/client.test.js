@@ -513,7 +513,16 @@ test('settings exact CSP', async () => {
 if(process.env.BUNDLE) test('packaged bridge gates account, live shopping and cart',async()=>{
   const file='build/pebble-js-app.js';assert.ok(fs.existsSync(file),'Build the watchapp first');
   const js=fs.readFileSync(file,'utf8');
-  assert.equal((js.match(/['"]POST['"]/g)||[]).length,1);
+  const postSites=js.split('\n').filter(line=>/(['"`])POST\1/i.test(line)).map(line=>line.trim());
+  assert.deepEqual(postSites,[
+    "requestOCS('POST',path,done,body);",
+    "function refusal(code) { return method === 'POST' && [400,404,409,422].indexOf(code) >= 0; }"
+  ],'only one POST dispatch site and its refusal guard');
+  assert.deepEqual(js.split('\n').filter(line=>/\bpost\(/.test(line)).map(line=>line.trim()),[
+    "post(house,session,'/items/'+item+'/'+op,done);",
+    "post(house,session,'/advance',done,JSON.stringify({storeId:store}));",
+    'function post(house,session,suffix,done,body) {'
+  ],'the private POST dispatcher only receives exact item and store routes');
   const storage=fs.readFileSync('src/pkjs/remember.js','utf8').split('\n').slice(2).join('\n').trim();
   const normalized=js.replace(/\n\t/g,'\n');
   assert.equal(normalized.split(storage).length,2,'only the reviewed preferences module can access storage');
@@ -1052,57 +1061,61 @@ test('phone changes on sync adopt current solo trip and keep selection by id',as
   assert.equal(moved.Notice,'changed');assert.equal(moved.Progress,'1/4 here');
   assert.equal((await c.send('check',next.Action,sel.ref)).State,'stale');assert.equal(c.posts.length,0);
   const added=await c.send('check',moved.Action,sel.ref);assert.equal(added.Buzz,1);assert.equal(added.Undo,'Pears');
-  c.sim.items.reverse();const current=await c.send('sync');assert.ok(current.Action && !current.Undo);
+  c.sim.items.reverse();const current=await c.send('sync');assert.ok(current.Action && !current.Notice);
+  assert.equal(current.Undo,'Pears');
   assert.equal((await c.send('undo',added.Action)).State,'stale');assert.equal(c.posts.length,1);
 });
-test('stale scoped check, return and named Undo never retarget after reorder or item changes',async()=>{
+test('refresh with changed rows replaces scoped actions without retargeting a check, return or Undo',async()=>{
   for(const op of ['check','return','undo']) {
     const c=await cartTrial();let p=await c.send('sync');
     if(op==='undo')p=await c.send('check',p.Action);
     if(op==='return')p=await c.send('review');
     const pick=aisle(p).rows.at(-1),count=c.posts.length;
     c.sim.items.reverse();c.sim.cart[0].items[0].quantity='new';
-    const fresh=await c.send(op,p.Action,op==='undo'?undefined:pick.ref);
-    assert.equal(fresh.Notice,'unsent');assert.equal(c.posts.length,count);assert.ok(!fresh.Undo && !fresh.Ref && !fresh.Buzz);
-    assert.ok(fresh.Action && fresh.Action!==p.Action);if(op!=='undo')assert.equal(aisle(fresh).selected.ref,pick.ref);
-    assert.equal((await c.send(op,p.Action,pick.ref)).State,'stale');assert.equal(c.posts.length,count);
-    const next=await c.send(op==='return'?'return':'check',fresh.Action,aisle(fresh).selected.ref);
+    const fresh=await c.send('sync',undefined,pick.ref);
+    assert.equal(fresh.Notice,'changed');assert.equal(c.posts.length,count);assert.ok(!fresh.Undo && !fresh.Ref && !fresh.Buzz);
+    assert.ok(fresh.Action && fresh.Action!==p.Action);assert.equal(aisle(fresh).selected.ref,pick.ref);
+    assert.equal((await c.send(op,p.Action,op==='undo'?undefined:pick.ref)).State,'stale');assert.equal(c.posts.length,count);
+    const next=await c.send(op==='return'?'return':'check',fresh.Action,pick.ref);
     assert.equal(next.Buzz,1);assert.equal(c.posts.length,count+1);
   }
 });
-test('lost writes reconcile only by validated current target, never a receipt or a replay',async()=>{
+test('lost check, return and Undo read before allowing a deliberate action, with no replay or receipt',async()=>{
   for(const op of ['check','undo','return'])for(const kind of ['lost','collateral','notMoved','denied','invalid']) {
     const c=await cartTrial();let p=await c.send('sync');
     if(op==='undo')p=await c.send('check',p.Action);
     if(op==='return')p=await c.send('review');
     const ref=op==='undo'?undefined:aisle(p).selected.ref,count=c.posts.length;
-    c.sim.ignore=kind==='notMoved';
+    c.sim.ignore=kind==='notMoved';c.trace.length=0;
     c.sim.after=()=>{
-      if(kind==='collateral'){c.sim.items.reverse();c.sim.items.at(-1).updatedAt++;return;}
+      if(kind==='collateral'){c.sim.items.reverse();c.sim.items.at(-1).updatedAt++;}
       if(kind==='denied')c.sim.status=401;
       if(kind==='invalid')c.sim.items.push({...c.sim.items[0]});
       throw Error('lost');
     };
     const x=await c.send(op,p.Action,ref);assert.ok(!x.Buzz && !x.Undo && !x.Ref);assert.equal(c.posts.length,count+1);
+    assert.deepEqual(c.trace.map(x=>x[0]),['POST',...Array(kind==='denied'?1:8).fill('GET')]);
     if(kind==='denied'){assert.equal(x.State,'auth');assert.equal((await c.send('sync')).State,'setup');continue;}
-    if(kind==='invalid'){assert.equal(x.State,'invalid');assert.ok(!x.Action);continue;}
-    if(kind==='notMoved'){
-      assert.equal(x.State,'unknown');const locked=await c.send('sync');assert.ok(!locked.Action && !locked.Hint);
-      if(op==='check')c.sim.cart[0].items.push(c.sim.items.shift());else c.sim.items.unshift(c.sim.cart[0].items.pop());
-      const delayed=await c.send('sync');assert.equal(delayed.Notice,'reconciled');assert.ok(!delayed.Buzz && !delayed.Undo);
-    }else{
-      assert.equal(x.Notice,'reconciled');assert.equal(x.Hint,'EDIT');assert.equal(x.Progress,op==='return'?undefined:op==='check'?'2/4 here':'1/4 here');
+    if(kind==='invalid'){assert.equal(x.State,'invalid');assert.ok(!x.Action);c.sim.items.pop();}
+    else{
+      assert.equal(x.Notice,'reconciled');assert.equal(x.Hint,'EDIT');
+      if(kind==='notMoved')assert.equal(x.Progress,p.Progress);
+      else assert.equal(x.Progress,op==='return'?undefined:op==='check'?'2/4 here':'1/4 here');
     }
     assert.equal((await c.send(op,p.Action,ref)).State,'stale');assert.equal(c.posts.length,count+1);
     const current=await c.send('sync');assert.ok(!current.Undo && !current.Buzz);if(current.Rows)assert.ok(current.Action);
   }
 });
-test('post-read reordering outside old window re-centers without a stale receipt',async()=>{
+test('a successful POST uses cached order, and the next refresh re-centers on the externally moved row',async()=>{
   const c=await cartTrial();c.sim.items=Array.from({length:20},(_,i)=>({...c.sim.items[0],id:501+i,name:'Item '+i}));
-  const p=await c.send('sync'),pick=aisle(p).rows[2];
-  c.sim.after=()=>c.sim.items.splice(12,0,c.sim.items.shift());
+  const p=await c.send('sync'),old=aisle(p),pick=old.rows[2];
+  c.sim.after=()=>c.sim.items.splice(12,0,c.sim.items.shift());c.trace.length=0;
   const r=await c.send('check',p.Action,pick.ref);
-  assert.equal(r.Notice,'reconciled');assert.ok(r.Action && !r.Undo && !r.Buzz);assert.equal(c.posts.length,1);
+  assert.equal(r.Ref,pick.ref);assert.equal(r.Buzz,1);assert.equal(r.Undo,pick.title);
+  assert.equal(aisle(r).rows[0].ref,old.rows[0].ref);assert.equal(c.trace.length,1);
+  const fresh=await c.send('sync',undefined,old.rows[0].ref);
+  assert.equal(aisle(fresh).selected.ref,old.rows[0].ref);assert.equal(aisle(fresh).pos,2);
+  assert.ok(fresh.Action && !fresh.Buzz && !fresh.Notice);assert.equal(fresh.Undo,pick.title);
 });
 test('one bounded recovery pass on offline or timeout uses only GET and keeps original expiry',async()=>{
   for(const kind of ['offline','permanent','deadline','request','invalid','denied','changed']) {
@@ -1134,34 +1147,18 @@ test('one bounded recovery pass on offline or timeout uses only GET and keeps or
     c.env.fetch=original;assert.ok((await c.send('sync')).Action);assert.equal(c.posts.length,0);
   }
 });
-test('invalid paired read is not retried as offline; late deadline cannot suppress denial',async()=>{
-  for(const kind of ['invalid','denial','revoked','invalidLate']) {
-    const b=boot(!!process.env.BUNDLE);let clock=100;b.env.now=()=>clock;b.events.ready();await authorizeEdit(b);
-    const c=await cartTrial(b),card=await c.send('sync'),calls=holdRequests(c);
-    c.watch('check',501,card.Action);const [who,session]=calls;
-    if(kind==='invalid') {
-      session.release({text:async()=>'{'});await flush();who.release({status:503});
-    }else{
-      who.release({status:503});await flush();clock+=18001;
-      if(kind==='revoked')c.sim.session.memberIds.push('peer');
-      session.release(kind==='denial'?{status:401}:kind==='invalidLate'?{text:async()=>'{'}:null);
-    }
-    await flush();assert.equal(calls.length,2,kind);assert.equal(c.posts.length,0);
-    assert.equal(c.out.at(-1).State,kind==='denial'?'auth':kind==='revoked'?'solo':'invalid');
-  }
-});
 test('already queued approval expiry cannot cancel the new trip during recovery',async()=>{
   const b=boot(!!process.env.BUNDLE);b.events.ready();const check={...forms().check,edit:'cart-v2'};
   await b.config(check);const stale=[...b.timers.keys()][0];await authorizeEdit(b);const c=await cartTrial(b);
   stale();assert.ok((await c.send('sync')).Action);assert.equal(c.posts.length,0);
 });
 test('lost watch delivery recovers with a fresh read and revokes even an undelivered confirmed Undo',async()=>{
-  for(const kind of ['pre','sent','delivered','noMove','cancel','expired']) {
+  for(const kind of ['read','sent','delivered','noMove','cancel','expired']) {
     const c=await cartTrial(),p=await c.send('sync');
     let release;c.sim.ignore=kind==='noMove';
-    if(kind==='pre')c.sim.intercept=()=>new Promise(r=>release=r);
+    if(kind==='read')c.sim.intercept=()=>new Promise(r=>release=r);
     if(kind==='sent'||kind==='noMove')c.sim.after=()=>new Promise(r=>release=r);
-    c.watch('check',501,p.Action);await flush();const posted=kind!=='pre';
+    c.watch(kind==='read'?'sync':'check',501,kind==='read'?undefined:p.Action);await flush();const posted=kind!=='read';
     if(kind==='delivered')assert.equal(c.out.at(-1).Undo,'Pears');
     if(kind==='cancel')await c.config({op:'disconnect'});
     if(kind==='expired')[...c.timers].find(x=>x[1]===MAX_ACCESS_MS)[0]();
@@ -1169,8 +1166,7 @@ test('lost watch delivery recovers with a fresh read and revokes even an undeliv
     if(kind==='cancel'||kind==='expired'){assert.equal(now.State,'setup');assert.equal(c.trace.length,0);continue;}
     assert.equal(c.trace.length,8,kind);assert.ok(c.trace.every(([method])=>method==='GET'));
     assert.ok(!now.Buzz && !now.Undo && !now.Ref);
-    if(kind==='noMove')assert.ok(!now.Action && !now.Hint);
-    else assert.ok(now.Action && now.Action!==p.Action && now.Notice,kind);
+    assert.ok(now.Action && now.Action!==p.Action && now.Notice==='reconciled',kind);
     const n=c.out.length;if(release)release();await flush();assert.equal(c.out.length,n);
     assert.equal((await c.send('check',p.Action)).State,'stale');assert.equal(c.posts.length,posted?1:0);
   }
@@ -1191,13 +1187,6 @@ test('watch local focus survives a long-list refresh and transient resync by iss
   c.env.fetch=async(...args)=>{if(fail){fail=false;throw Error('offline');}return fetch(...args);};
   const recovered=await c.send('sync',undefined,rotated.ref);assert.equal(aisle(recovered).selected.ref,rotated.ref);
   assert.equal(c.posts.length,0);
-});
-test('invalid paired read stays invalid when the sibling outlives the deadline',async()=>{
-  const c=await cartTrial(),card=await c.send('sync'),calls=holdRequests(c);
-  c.watch('check',701,card.Action);const deadline=[...c.timers].find(x=>x[1]===45000)[0];
-  calls[1].release({text:async()=>'{'});await flush();deadline();await flush();
-  assert.equal(calls.length,2);assert.ok(calls[0].signal.aborted);assert.equal(c.out.at(-1).State,'invalid');
-  calls[0].release();await flush();assert.equal(c.out.filter(x=>x.Seq===701).length,1);assert.equal(c.posts.length,0);
 });
 test('deadline at every request boundary never locks an unsubmitted pick or credits a late write',async()=>{
   for(let tick=1;tick<=40;tick++) {
@@ -1292,6 +1281,7 @@ test('Pantry compatibility: 0.39.0 shopping sign-in reads, adds, returns and und
     [identity,current,house+'/stores',house+'/categories',trip+'/items',trip+'/review',current,identity]
       .map(path=>[base+path+'?format=json','GET',true]));
 
+  b.env.calls.length=0;
   const added=await send('check',initial.Action,aisle(initial).selected.ref);
   assert.equal(added.Buzz,1);assert.equal(added.Undo,'Pears');assert.equal(added.Progress,'2/4 here');
   const review=await send('review');assert.deepEqual(aisle(review).rows.map(row=>row.title),['Carrots','Pears']);
@@ -1300,6 +1290,8 @@ test('Pantry compatibility: 0.39.0 shopping sign-in reads, adds, returns and und
   const undone=await send('undo',returned.Action);
   assert.equal(undone.Title,'Pears');assert.equal(undone.Progress,'0/4 here');assert.ok(!undone.Undo);
   assert.equal((await send('review')).State,'empty');
+  assert.deepEqual(b.env.calls.map(({url,options})=>[options.method,url]),
+    ['85/check','61/uncheck','85/uncheck'].map(route=>['POST',base+trip+'/items/'+route+'?format=json']));
   assert.deepEqual(posts,['85/check','61/uncheck','85/uncheck'].map(path=>trip+'/items/'+path));
 });
 
@@ -1336,6 +1328,438 @@ async function cartTrial(b) {
   return {...b,send,sim,trace,posts};
 }
 require('./remember.cjs')({boot,settings,cartTrial,base,transport,forms,consent,flush,proof,identity,caps,stock,envelope});
+
+async function routeTrial(c) {
+  if(!c)c=await cartTrial();
+  const {sim}=c;
+  sim.session.stores=[{storeId:5},{storeId:19},{storeId:9}];
+  sim.stores.push({id:9,name:'North Market'});
+  const first=sim.items, next=first.map(item=>({...item,storeIds:[19]}));
+  first.forEach(item=>item.storeIds=[5]);
+  sim.cart[0].items[0].storeIds=[5];
+  const cart=[sim.cart[0],{storeId:19,items:[]},{storeId:9,items:[]}];
+  const items={5:first,19:next,9:[]};
+  const move=id=>{
+    sim.session.activeStoreId=id;sim.items=items[id];
+    // The existing fixture mutates cart[0]; the editor reads all buckets.
+    sim.cart=[cart.find(b=>b.storeId===id),...cart.filter(b=>b.storeId!==id)];
+    sim.extra=1;
+  };
+  move(5);return {...c,move,items,cart};
+}
+function switches(c) {
+  const fetch=c.env.fetch;
+  c.advances=[];
+  c.env.fetch=async (url,opt)=>{
+    if(opt.method!=='POST' || !url.endsWith('/advance?format=json'))return fetch(url,opt);
+    const body=JSON.parse(opt.body);c.advances.push({url,opt,body});
+    c.trace.push(['POST',trip+'/advance']);
+    const fault=c.advanceFault;
+    if(fault==='denied')return {url,status:403,redirected:false};
+    if(fault==='redirect')return {url:'https://else.invalid/',status:200,redirected:true};
+    if(fault==='refused')return {url,status:409,redirected:false,
+      text:async()=>JSON.stringify({ocs:{meta:{status:'failure',statuscode:409},data:null}})};
+    if(fault!=='unmoved')c.move(body.storeId);
+    if(c.holdAdvance)await c.holdAdvance();
+    if(fault==='lost'||fault==='unmoved')throw Error('dropped');
+    const result={...c.sim.session};
+    if(fault==='wrongStore')result.activeStoreId=5;
+    if(fault==='wrongTrip')result.id++;
+    if(fault==='shared')result.memberIds=['demo','other'];
+    if(fault==='successFlag')return {url,status:200,redirected:false,text:async()=>envelope({success:true})};
+    if(fault==='bounce')c.move(5);
+    if(fault==='readFailed')c.sim.status=503;
+    return {url,status:200,redirected:false,text:async()=>envelope(result)};
+  };
+  return c;
+}
+test('watch route picker selects any named planned store including an earlier stop with one advance',async()=>{
+  const c=switches(await routeTrial());let page=await c.send('sync');c.trace.length=0;
+  let picker=await c.send('stores',page.Action);
+  assert.equal(picker.State,'stores');assert.equal(picker.Title,'Store #19');assert.equal(picker.Store,'Market');
+  assert.equal(picker.Progress,'2/3');assert.equal(picker.Route,'choose');assert.match(picker.Ref,/^[a-f0-9]{32}$/);
+  picker=await c.send('storeNext',picker.Action,picker.Ref);assert.equal(picker.Title,'North Market');
+  page=await c.send('switchStore',picker.Action,picker.Ref);
+  assert.equal(page.Notice,'switched');assert.equal(page.State,'clear');assert.equal(page.Store,'North Market');
+  assert.equal(page.Progress,'0/0 here');assert.ok(page.Action && !page.Undo && !page.Buzz && !page.Ref);
+  const first=c.advances[0];assert.equal(first.url,base+trip+'/advance?format=json');
+  assert.equal(first.opt.headers['Content-Type'],'application/json');assert.equal(first.opt.body,'{"storeId":9}');
+  assert.deepEqual(c.trace.map(x=>x[0]),['POST',...Array(8).fill('GET')]);
+  picker=await c.send('stores',page.Action);assert.equal(picker.Title,'Market');
+  page=await c.send('switchStore',picker.Action,picker.Ref);
+  assert.equal(page.Notice,'switched');assert.equal(page.Title,'Pears');assert.equal(page.Store,'Market');
+  assert.deepEqual(c.advances.map(a=>a.body),[{storeId:9},{storeId:5}]);
+  assert.equal(c.posts.length,0);
+});
+test('store picker cancellation, current selection, invalid refs and stale tokens never POST',async()=>{
+  const c=switches(await routeTrial()),page=await c.send('sync');c.trace.length=0;
+  const next=await c.send('stores',page.Action),active=await c.send('storePrev',next.Action,next.Ref);
+  assert.equal(active.Title,'Market');assert.equal(active.Route,'current');assert.equal(active.Progress,'1/3');
+  for(const [a,ref] of [[next.Action,next.Ref],[active.Action,next.Ref],[active.Action,undefined]])
+    assert.equal((await c.send('switchStore',a,ref)).State,'stale');
+  assert.equal((await c.send('check',active.Action,aisle(page).selected.ref)).State,'stale');
+  const noop=await c.send('switchStore',active.Action,active.Ref);assert.equal(noop.State,'stores');assert.equal(noop.Route,'current');
+  const back=await c.send('storeBack',noop.Action,noop.Ref);assert.equal(back.State,'item');assert.equal(back.Store,'Market');
+  assert.equal((await c.send('switchStore',noop.Action,noop.Ref)).State,'stale');assert.deepEqual(c.trace,[]);
+  const fixed=await cartTrial(),p=await fixed.send('sync');
+  assert.equal((await fixed.send('stores',p.Action)).State,'stale');assert.equal(fixed.posts.length,0);
+});
+test('store advance reconciles exactly once on an untrusted or ambiguous outcome, never replaying',async()=>{
+  for(const [fault,result] of Object.entries({lost:'switchUncertain',unmoved:'switchUncertain',wrongStore:'switchUncertain',
+    successFlag:'switchUncertain',bounce:'switchUncertain',refused:'switchRejected',denied:'auth',redirect:'blocked',
+    wrongTrip:'replaced',shared:'switchUncertain',readFailed:'unknown'})) {
+    const c=switches(await routeTrial()),page=await c.send('sync'),picker=await c.send('stores',page.Action);
+    c.advanceFault=fault;c.trace.length=0;
+    const r=await c.send('switchStore',picker.Action,picker.Ref);
+    assert.equal(r.Notice||r.State,result,fault);assert.equal(c.advances.length,1);
+    assert.ok(!r.Undo && !r.Buzz && !r.Ref);
+    if(r.Notice) {
+      assert.equal(r.Store,['unmoved','bounce','refused'].includes(fault)?'Market':'Store #19');
+      assert.ok(r.Action && r.Action!==page.Action);assert.notEqual(aisle(r).selected.ref,aisle(page).selected.ref);
+    }else assert.ok(!r.Action && !r.Rows);
+    const gets=r.Notice?8:fault==='readFailed'?1:0;
+    assert.deepEqual(c.trace.map(x=>x[0]),['POST',...Array(gets).fill('GET')]);
+    assert.notEqual((await c.send('switchStore',picker.Action,picker.Ref)).Notice,'switched');assert.equal(c.advances.length,1);
+  }
+});
+function replayAisle(t) {
+  const {execFileSync}=require('node:child_process'),path=require('node:path');
+  const dir=fs.mkdtempSync(path.join(require('node:os').tmpdir(),'pantry-switch-replay-')),bin=path.join(dir,'aisle');
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  execFileSync('cc',['-std=c11','-Itests','tests/aisle.c','-o',bin]);
+  const keys=require('../package.json').pebble.messageKeys;
+  return (args,pages)=>execFileSync(bin,args,{input:Buffer.from(pages.map(page=>
+    keys.map(key=>page[key]===undefined?'\0':(typeof page[key]==='number'?'n':'s')+page[key]+'\0').join('')).join(''))});
+}
+test('drop only the final validated switch page: watch identifies store recovery from real PKJS notices',async t=>{
+  const replay=replayAisle(t);
+  for(const [moved,tag] of [[false,'reconciled'],[true,'storeChanged']])await t.test(tag,async()=>{
+    const c=switches(await routeTrial()),page=await c.send('sync'),picker=await c.send('stores',page.Action);
+    const lost=await c.send('switchStore',picker.Action,picker.Ref);
+    assert.equal(lost.Notice,'switched');assert.equal(lost.Store,'Store #19');assert.equal(c.sim.session.activeStoreId,19);
+    if(moved)c.move(9);
+    c.trace.length=0;const recovered=await c.send('sync','recover',aisle(page).selected.ref);
+    assert.equal(recovered.Notice,tag);assert.equal(recovered.Store,moved?'North Market':'Store #19');
+    assert.ok(!recovered.Buzz && !recovered.Undo && !recovered.Ref && recovered.Action!==lost.Action);
+    assert.deepEqual(c.trace.map(x=>x[0]),Array(8).fill('GET'));assert.equal(c.advances.length,1);
+    assert.equal((await c.send('switchStore',picker.Action,picker.Ref)).State,'stale');assert.equal(c.advances.length,1);
+    replay(['--bridge-store-recovery','lost'],[page,picker,recovered]);
+  });
+});
+test('invalid new items after an acknowledged advance leave switch uncertainty until a good GET-only recovery',async t=>{
+  const replay=replayAisle(t);
+  for(const kind of ['schema','json'])await t.test(kind,async()=>{
+    const c=switches(await routeTrial()),page=await c.send('sync'),picker=await c.send('stores',page.Action);
+    const fetch=c.env.fetch;let malformed=true;
+    c.env.fetch=async (url,opt)=>{
+      const response=await fetch(url,opt);
+      return malformed && opt.method==='GET' && url===base+trip+'/items?format=json'?
+        {...response,text:async()=>kind==='json'?'{':envelope({items:false})}:response;
+    };
+    c.trace.length=0;
+    const unknown=await c.send('switchStore',picker.Action,picker.Ref);
+    assert.deepEqual(unknown,{State:'unknown',Seq:43});
+    assert.equal(c.sim.session.activeStoreId,19);assert.equal(c.advances.length,1);
+    assert.deepEqual(c.trace.map(x=>x[0]),['POST',...Array(kind==='json'?5:8).fill('GET')]);
+    c.trace.length=0;const failed=await c.send('sync','recover',aisle(page).selected.ref);
+    assert.deepEqual(failed,{State:'invalid',Seq:44});
+    assert.deepEqual(c.trace.map(x=>x[0]),Array(kind==='json'?5:8).fill('GET'));
+    malformed=false;c.trace.length=0;const fresh=await c.send('sync','recover');
+    assert.equal(fresh.Notice,'switchUncertain');assert.equal(fresh.Store,'Store #19');
+    assert.ok(fresh.Action && !fresh.Buzz && !fresh.Ref && !fresh.Undo);
+    assert.deepEqual(c.trace.map(x=>x[0]),Array(8).fill('GET'));
+    assert.equal((await c.send('check',page.Action,aisle(page).selected.ref)).State,'stale');
+    assert.equal(c.advances.length,1);assert.equal(c.posts.length,0);
+    replay(['--bridge-store-recovery','invalid'],[page,picker,unknown,failed,fresh]);
+  });
+});
+test('switch validation and lost-reply recovery keep definitive grant failures fail-closed',async()=>{
+  for(const phase of ['validation','recover'])for(const kind of ['auth','blocked','expired','closed']) {
+    let now=100;
+    const b=boot(!!process.env.BUNDLE);b.env.now=()=>now;b.events.ready();await authorizeEdit(b);
+    const c=switches(await routeTrial(await cartTrial(b))),page=await c.send('sync'),picker=await c.send('stores',page.Action);
+    if(phase==='recover')assert.equal((await c.send('switchStore',picker.Action,picker.Ref)).Notice,'switched');
+    const fetch=c.env.fetch;
+    c.env.fetch=async (url,opt)=>{
+      const response=await fetch(url,opt);
+      if(opt.method!=='GET')return response;
+      if(kind==='closed' && url===base+current+'?format=json')return {...response,text:async()=>envelope(null)};
+      if(url!==base+trip+'/items?format=json')return response;
+      if(kind==='auth')return {...response,status:403};
+      if(kind==='blocked')return {...response,redirected:true};
+      if(kind==='expired')now+=MAX_ACCESS_MS;
+      return response;
+    };
+    const failed=phase==='recover'?await c.send('sync','recover'):await c.send('switchStore',picker.Action,picker.Ref);
+    assert.deepEqual(failed,{State:kind,Seq:phase==='recover'?44:43},phase);
+    assert.equal((await c.send('check',page.Action,aisle(page).selected.ref)).State,'setup');
+    assert.equal(c.posts.length,0);assert.equal(c.advances.length,1);
+  }
+});
+for(const owner of ['demo','starter'])test('shared consent gates '+owner+' and uses the signed-in member for writes',async()=>{
+  const c=switches(await routeTrial());
+  Object.assign(c.sim.session,{userId:owner,memberIds:[owner,owner==='demo'?'peer':'demo']});
+  const offer=await c.send('sync');assert.equal(offer.Shared,'ask');assert.equal(offer.Hint,'EDIT');
+  assert.ok(offer.Action && !offer.Undo && !offer.Buzz);
+  const ref=aisle(offer).selected.ref;c.trace.length=0;
+  for(const [op,r] of [['check',ref],['stores',ref],['undo',undefined],['allowShared',ref]])
+    assert.equal((await c.send(op,offer.Action,r)).State,'stale');
+  const yes=await c.send('allowShared',offer.Action);assert.equal(yes.Shared,'yes');assert.notEqual(yes.Action,offer.Action);
+  assert.equal((await c.send('allowShared',offer.Action)).State,'stale');assert.deepEqual(c.trace,[]);
+  const got=await c.send('check',yes.Action,aisle(yes).selected.ref);assert.equal(got.Undo,'Pears');
+  assert.deepEqual(c.trace,[['POST',trip+'/items/85/check']]);
+  const picker=await c.send('stores',got.Action);assert.equal(picker.Shared,'yes');
+  c.items[19].shift();const moved=await c.send('switchStore',picker.Action,picker.Ref);
+  assert.equal(moved.Notice,'switched');assert.equal(moved.Shared,'yes');assert.equal(c.advances.length,1);
+  c.sim.session.memberIds=c.sim.session.memberIds.filter(id=>id!=='demo');
+  assert.equal((await c.send('sync')).State,'auth');assert.equal(c.posts.length,1);
+});
+test('real saved shared launch and named peer-return pages are consumed by the watch',async t=>{
+  const raw=JSON.stringify({v:2,base,login:'route',pass:'password',uid:'demo',shopping:true});
+  const b=boot(!!process.env.BUNDLE,true,undefined,env=>env.localStorage={getItem:k=>k==='pantry.saved.v1'?raw:null,
+    setItem:()=>assert.fail('shared permission must not write preferences'),removeItem:()=>assert.fail('read-only saved record')});
+  b.events.ready();const c=await cartTrial(b),fetch=c.env.fetch;
+  c.env.fetch=(url,opt)=>url===base+caps+'?format=json'?Promise.resolve({url,redirected:false,status:200,
+    text:async()=>envelope(stock())}):fetch(url,opt);
+  Object.assign(c.sim.session,{userId:'starter',memberIds:['starter','demo']});
+  c.sim.cart[0].items[0].checkedBy='starter';
+  const launch=await c.send('launch');assert.equal(launch.Hint,'SHOP');assert.equal(launch.Shared,'ask');
+  const allowed=await c.send('allowShared',launch.Action),cart=await c.send('review');
+  const ref=aisle(cart).selected.ref,prompt=await c.send('returnPick',cart.Action,ref);
+  c.trace.length=0;const done=await c.send('returnYes',prompt.Action,ref);
+  assert.deepEqual(c.trace,[['POST',trip+'/items/61/uncheck']]);
+  replayAisle(t)(['--bridge-shared-flow'],[launch,allowed,cart,prompt,done]);
+});
+test('real legacy shared upgrade presents a separate watch approval before writing',async t=>{
+  const key='pantry.saved.v1',saved={v:1,base,login:'route',pass:'password',uid:'demo'};
+  let raw=JSON.stringify(saved),writes=0;
+  const b=boot(!!process.env.BUNDLE,true,undefined,env=>env.localStorage={getItem:k=>k===key?raw:null,
+    setItem:(k,value)=>{assert.equal(k,key);writes++;raw=value;},removeItem:()=>assert.fail('record must not be deleted')});
+  b.events.ready();const c=await cartTrial(b),fetch=c.env.fetch;
+  c.env.fetch=(url,opt)=>url===base+caps+'?format=json'?Promise.resolve({url,redirected:false,status:200,
+    text:async()=>envelope(stock())}):fetch(url,opt);
+  Object.assign(c.sim.session,{userId:'starter',memberIds:['starter','demo']});
+  c.sim.cart[0].items[0].checkedBy='starter';
+  const launch=await c.send('launch');assert.match(launch.Hint,/^V[0-9a-f]{32}$/);assert.ok(!launch.Action && !launch.Shared);
+  const upgrade=await c.send('rememberShop',launch.Hint.slice(1));assert.equal(upgrade.Hint,'SHOP');assert.equal(upgrade.Shared,'ask');
+  assert.equal(writes,1);assert.deepEqual(JSON.parse(raw),{...saved,v:2,shopping:true});assert.equal(c.posts.length,0);
+  const allowed=await c.send('allowShared',upgrade.Action),cart=await c.send('review');
+  assert.equal(writes,1);assert.equal(c.posts.length,0);
+  const ref=aisle(cart).selected.ref,prompt=await c.send('returnPick',cart.Action,ref);
+  c.trace.length=0;const done=await c.send('returnYes',prompt.Action,ref);
+  assert.deepEqual(c.trace,[['POST',trip+'/items/61/uncheck']]);
+  const replay=replayAisle(t);
+  replay(['--bridge-legacy-shared'],[launch,upgrade,allowed,cart,prompt,done]);
+  for(const fault of [{Shared:'yes'},{Hint:'EDIT'},{Action:launch.Hint.slice(1)},{Buzz:1}])
+    replay(['--bridge-legacy-refusal'],[launch,{...upgrade,...fault}]);
+});
+test('a same-trip peer change rotates refs, restores exact focus and clears Undo without demanding repeated consent',async()=>{
+  const c=await cartTrial(),page=await c.send('sync'),got=await c.send('check',page.Action);
+  const selected=aisle(got).rows.at(-1);c.sim.session.memberIds.push('peer');
+  const offer=await c.send('sync',undefined,selected.ref);
+  assert.equal(offer.Shared,'ask');assert.ok(!offer.Undo);assert.equal(offer.Notice,'membersChanged');
+  assert.equal(aisle(offer).selected.title,selected.title);assert.notEqual(aisle(offer).selected.ref,selected.ref);
+  assert.equal((await c.send('check',got.Action,selected.ref)).State,'stale');
+  const accepted=await c.send('allowShared',offer.Action);
+  c.sim.session.memberIds.push('new-peer');const joined=await c.send('sync');
+  assert.equal(joined.Shared,'yes');assert.equal(joined.Notice,'membersChanged');
+  assert.notEqual(aisle(joined).selected.ref,aisle(accepted).selected.ref);
+  c.sim.session.memberIds=['demo'];const left=await c.send('sync');
+  assert.equal(left.Shared,'yes');assert.equal(left.Notice,'membersChanged');assert.ok(!left.Undo);
+  assert.equal(c.posts.length,1);
+});
+test('a shared return requires a named one-use confirmation of the exact selected row',async()=>{
+  const c=await cartTrial();c.sim.session.memberIds.push('peer');
+  const checked=c.sim.cart[0].items[0];checked.checkedBy='peer';checked.storeIds=[19];
+  c.sim.cart[0].items.push({...checked,id:777,quantity:'different',storeIds:[5]});
+  const offer=await c.send('sync');await c.send('allowShared',offer.Action);
+  const cart=await c.send('review'),[first,twin]=aisle(cart).rows;c.trace.length=0;
+  assert.ok(!first.blocked && !twin.blocked);assert.equal(first.title,twin.title);
+  assert.equal((await c.send('return',cart.Action,first.ref)).State,'stale');
+  const prompt=await c.send('returnPick',cart.Action,first.ref);
+  assert.deepEqual([prompt.State,prompt.Title,prompt.Shared,prompt.Ref],['returnConfirm','Carrots','yes',first.ref]);
+  assert.equal((await c.send('returnYes',prompt.Action,twin.ref)).State,'stale');
+  const back=await c.send('returnBack',prompt.Action,first.ref);assert.equal(aisle(back).selected.ref,first.ref);
+  assert.equal((await c.send('returnYes',prompt.Action,first.ref)).State,'stale');
+  assert.deepEqual(c.trace,[]);
+  const again=await c.send('returnPick',back.Action,first.ref);
+  const got=await c.send('returnYes',again.Action,first.ref);
+  assert.equal(got.Buzz,1);assert.equal(got.Ref,first.ref);assert.equal(aisle(got).selected.ref,twin.ref);
+  assert.deepEqual(c.trace,[['POST',trip+'/items/61/uncheck']]);
+  assert.ok(!aisle(await c.send('list')).rows.some(row=>row.title==='Carrots'));
+  assert.equal((await c.send('returnYes',again.Action,first.ref)).State,'stale');
+  c.sim.items=c.sim.items.filter(row=>row.id!==61);c.sim.extra++; // Pantry filters elsewhere-assigned unchecked rows.
+  c.sim.session.memberIds=['demo'];await c.send('sync');const left=await c.send('review');
+  assert.equal(left.Shared,'yes');assert.equal((await c.send('return',left.Action,aisle(left).selected.ref)).State,'stale');
+});
+test('a shared return interrupted by a roster refresh or a lost acknowledgement is never replayed',async()=>{
+  const c=await cartTrial();c.sim.session.memberIds.push('peer');
+  const offer=await c.send('sync');await c.send('allowShared',offer.Action);
+  const cart=await c.send('review'),selected=aisle(cart).selected;
+  const prompt=await c.send('returnPick',cart.Action,selected.ref);
+  c.sim.session.memberIds.push('new-peer');const refreshed=await c.send('sync',undefined,selected.ref);
+  assert.equal(refreshed.Notice,'membersChanged');assert.equal(refreshed.Shared,'yes');
+  assert.notEqual(aisle(refreshed).selected.ref,selected.ref);
+  assert.equal((await c.send('returnYes',prompt.Action,selected.ref)).State,'stale');assert.equal(c.posts.length,0);
+  const updated=aisle(refreshed).selected.ref,again=await c.send('returnPick',refreshed.Action,updated);
+  c.sim.after=()=>{throw Error('dropped shared return');};c.trace.length=0;
+  const recovered=await c.send('returnYes',again.Action,updated);
+  assert.equal(recovered.Notice,'reconciled');assert.equal(recovered.Shared,'yes');
+  assert.ok(!recovered.Buzz && !recovered.Ref && !recovered.Undo);
+  assert.deepEqual(c.trace.map(x=>x[0]),['POST',...Array(8).fill('GET')]);
+  assert.equal((await c.send('returnYes',again.Action,updated)).State,'stale');assert.equal(c.posts.length,1);
+});
+test('shared Undo survives a peer picking a different row, but not a changed checked target',async()=>{
+  for(const changed of [false,true]) {
+    const c=await cartTrial();c.sim.session.memberIds.push('peer');
+    const offer=await c.send('sync'),allow=await c.send('allowShared',offer.Action);
+    const mine=await c.send('check',allow.Action);assert.equal(mine.Undo,'Pears');
+    const peer=c.sim.items.shift();c.sim.cart[0].items.push({...peer,checkedBy:'peer'});
+    if(changed)c.sim.cart[0].items.find(i=>i.id===85).quantity='changed';
+    const latest=await c.send('sync');c.trace.length=0;
+    const undo=await c.send('undo',latest.Action);
+    if(changed) {assert.ok(!latest.Undo);assert.equal(undo.State,'stale');assert.deepEqual(c.trace,[]);}
+    else {assert.equal(latest.Undo,'Pears');assert.equal(undo.Title,'Pears');
+      assert.deepEqual(c.trace,[['POST',trip+'/items/85/uncheck']]);}
+  }
+});
+test('Store clear with two stops switches directly in both directions, including after an uncertain reply',async()=>{
+  const c=switches(await routeTrial());
+  c.sim.session.stores.pop();c.items[5].splice(0);c.items[19].splice(0);
+  const first=await c.send('sync');assert.equal(first.State,'clear');assert.equal(first.Route,'direct');
+  assert.equal(first.Group,'Store #19');assert.equal(c.advances.length,0);
+  assert.equal((await c.send('switchNext',first.Action,'19')).State,'stale');
+  c.trace.length=0;const second=await c.send('switchNext',first.Action);
+  assert.equal(second.Store,'Store #19');assert.equal(second.Group,'Market');assert.equal(second.Notice,'switched');
+  assert.deepEqual(c.trace.map(x=>x[0]),['POST',...Array(8).fill('GET')]);
+  assert.equal((await c.send('switchNext',first.Action)).State,'stale');
+  c.advanceFault='refused';const refused=await c.send('switchNext',second.Action);
+  assert.equal(refused.Notice,'switchRejected');assert.equal(refused.Store,'Store #19');
+  c.advanceFault='lost';const back=await c.send('switchNext',refused.Action);
+  assert.equal(back.Notice,'switchUncertain');assert.equal(back.Store,'Market');assert.ok(!back.Buzz && !back.Undo);
+  assert.deepEqual(c.advances.map(a=>a.body),[{storeId:19},{storeId:5},{storeId:5}]);
+});
+test('Store clear with more choices opens the picker and never switches on the opening press',async()=>{
+  const c=switches(await routeTrial());c.move(9);
+  const clear=await c.send('sync');assert.equal(clear.Route,'pick');assert.ok(!clear.Group);
+  assert.equal((await c.send('switchNext',clear.Action)).State,'stale');
+  const picker=await c.send('stores',clear.Action);assert.equal(picker.Title,'Market');assert.equal(picker.State,'stores');
+  const back=await c.send('storeBack',picker.Action,picker.Ref);assert.equal(back.State,'clear');assert.equal(back.Route,'pick');
+  c.sim.extra=0;const done=await c.send('sync');assert.equal(done.State,'done');assert.equal(done.Route,'yes');
+  assert.equal((await c.send('switchNext',done.Action)).State,'stale');assert.equal(c.advances.length,0);
+});
+test('solo route follows a phone store change, drops previous refs and Undo, and preserves cart attribution',async()=>{
+  const c=await routeTrial(),initial=await c.send('sync');
+  assert.equal(initial.State,'item');assert.equal(initial.Route,'yes');assert.equal(initial.Store,'Market');
+  const checked=await c.send('check',initial.Action);assert.equal(checked.Undo,'Pears');
+  // Use matching IDs and labels across snapshots, without overlapping the
+  // previous store's checked row with the new store's unchecked rows.
+  c.items[19].shift();c.move(19);c.trace.length=0;
+  const next=await c.send('sync');assert.equal(next.Store,'Store #19');assert.equal(next.Notice,'storeChanged');
+  assert.equal(next.Progress,'0/2 here');assert.ok(!next.Undo && !next.Buzz);
+  const previous=aisle(checked).selected, current=aisle(next).selected;
+  assert.equal(current.title,previous.title);assert.notEqual(current.ref,previous.ref);
+  assert.equal((await c.send('check',next.Action,previous.ref)).State,'stale');
+  assert.equal((await c.send('undo',checked.Action)).State,'stale');
+  const cart=await c.send('review');assert.deepEqual(aisle(cart).rows.map(r=>[r.title,r.store,r.blocked]),
+    [['Carrots','Market',true],['Pears','Market',true]]);
+  assert.equal((await c.send('return',cart.Action,aisle(cart).selected.ref)).State,'stale');
+  assert.equal(c.posts.length,1);assert.deepEqual(c.trace.map(x=>x[0]),Array(8).fill('GET'));
+  c.move(9);const clear=await c.send('sync');assert.equal(clear.State,'clear');assert.equal(clear.Store,'North Market');
+  assert.equal(clear.Progress,'0/0 here');assert.equal(clear.Route,'pick');assert.ok(clear.Action && !clear.Undo);
+});
+test('a store switch between the two current reads cannot issue a mixed route snapshot',async()=>{
+  const c=await routeTrial(),old=await c.send('sync');assert.equal(old.State,'item');
+  c.sim.intercept=path=>{if(path===trip+'/review'){c.move(19);c.sim.intercept=null;}};
+  const mixed=await c.send('sync');assert.equal(mixed.State,'stale');assert.ok(!mixed.Action && !mixed.Rows);
+  assert.equal((await c.send('check',old.Action,aisle(old).selected.ref)).State,'stale');
+  assert.equal((await c.send('sync')).Store,'Store #19');assert.equal(c.posts.length,0);
+});
+test('a route cart starts a separate group at each store even when category labels match',async()=>{
+  const c=await routeTrial();
+  c.cart[1].items.push({...c.cart[0].items[0],id:802,storeIds:[19]});
+  await c.send('sync');const page=await c.send('review'),[here,there]=aisle(page).rows;
+  assert.equal(there.group,here.group);assert.equal(there.title,here.title);
+  assert.deepEqual([here.store,there.store],['Market','Store #19']);
+  assert.ok(!here.blocked && there.blocked && !there.join);
+  assert.equal((await c.send('return',page.Action,there.ref)).State,'stale');assert.equal(c.posts.length,0);
+});
+test('a failed first read at the new stop cannot restore the previous stop’s cursor',async()=>{
+  const c=await routeTrial();await c.send('sync');const last=await c.send('next');
+  assert.notEqual(last.Title,c.items[19][0].name);
+  c.move(19);const row=c.sim.items[0],qty=row.quantity;row.quantity={bad:true};
+  assert.equal((await c.send('sync',undefined,aisle(last).selected.ref)).State,'invalid');
+  row.quantity=qty;const page=await c.send('sync');
+  assert.equal(page.Title,row.name);assert.equal(page.Notice,'storeChanged');
+  assert.notEqual(aisle(page).scope,aisle(last).scope);
+});
+test('invalid plans and combined or storeless trips cannot enable sequential store switching',async()=>{
+  for(const mode of ['duplicate','negative','outside','combined','storeless']) {
+    const c=switches(await routeTrial()),s=c.sim.session;
+    if(mode==='duplicate')s.stores.push({storeId:5});
+    if(mode==='negative')s.stores.push({storeId:-9});
+    if(mode==='outside')s.activeStoreId=101;
+    if(mode==='combined'||mode==='storeless'){
+      s.activeStoreId=null;s.allStores=mode==='combined';if(!s.allStores)s.stores=[];
+      c.sim.cart[0].storeId=null;
+    }
+    const p=await c.send('sync');
+    assert.equal(p.State,({combined:'item',storeless:'item'})[mode]||'invalid',mode);
+    assert.ok(!p.Route,mode);
+    assert.ok(['stale','setup'].includes((await c.send('stores',p.Action)).State),mode);
+    assert.equal(c.posts.length,0);assert.equal(c.advances.length,0);
+  }
+});
+test('a route stays switchable after its final check without advancing or finishing automatically',async()=>{
+  const c=switches(await routeTrial());c.sim.items.splice(1);c.sim.extra=0;
+  const page=await c.send('sync');c.trace.length=0;const done=await c.send('check',page.Action);
+  assert.equal(done.State,'done');assert.equal(done.Route,'yes');assert.equal(done.Undo,'Pears');
+  const picker=await c.send('stores',done.Action);assert.equal(picker.State,'stores');
+  const back=await c.send('storeBack',picker.Action,picker.Ref);
+  assert.equal(back.State,'done');assert.equal(back.Undo,'Pears');assert.equal(c.sim.session.activeStoreId,5);
+  assert.deepEqual(c.trace,[['POST',trip+'/items/85/check']]);assert.equal(c.advances.length,0);
+});
+test('a saved route launch follows the active stop but does not silently replace the route pin',async()=>{
+  // An ordinary launch and the already-approved saved launch take different
+  // controller paths; use the actual saved launch transport and clock.
+  const records = new Map([['pantry.saved.v1',JSON.stringify({v:2,base,login:'route',pass:'password',uid:'demo',shopping:true})]]);
+  const b=boot(!!process.env.BUNDLE,true,undefined,env=>env.localStorage={getItem:k=>records.get(k)??null,
+    setItem:()=>assert.fail('read-only saved record'),removeItem:()=>assert.fail('read-only saved record')});
+  b.events.ready();const c=await routeTrial(await cartTrial(b)),fetch=c.env.fetch;
+  c.env.fetch=(url,opt)=>url===base+caps+'?format=json'?Promise.resolve({url,redirected:false,status:200,
+    text:async()=>envelope(stock())}):fetch(url,opt);
+  const first=await c.send('launch');assert.equal(first.Hint,'SHOP');assert.equal(first.Route,'yes');
+  c.move(19);const second=await c.send('launch');assert.equal(second.Hint,'SHOP');assert.equal(second.Store,'Store #19');
+  assert.notEqual(aisle(second).scope,aisle(first).scope);
+  c.sim.session.stores.reverse();assert.equal((await c.send('launch')).State,'replaced');
+  assert.equal((await c.send('switchStore',second.Action)).State,'setup');assert.equal(c.posts.length,0);
+});
+test('switch lifecycle bars duplicate submits, suspended acknowledgements, and replay after cancellation',async()=>{
+  for(const mode of ['duplicate','late','expire','cancel','lost']) {
+    let now=100;
+    const b=boot(!!process.env.BUNDLE);b.env.now=()=>now;b.events.ready();await authorizeEdit(b);
+    const r=switches(await routeTrial(await cartTrial(b)));
+    const p=await r.send('sync'),picker=await r.send('stores',p.Action);
+    let release;r.holdAdvance=()=>new Promise(resolve=>{release=resolve;});
+    const seq=600;
+    r.watch('switchStore',seq,picker.Action,picker.Ref);await flush();assert.equal(r.advances.length,1);
+    r.watch('switchStore',seq,picker.Action,picker.Ref);
+    assert.equal(r.out.filter(x=>x.Seq===seq).length,0);
+    assert.equal((await r.send('switchStore',picker.Action,picker.Ref)).State,'busy');
+    assert.equal((await r.send('check',p.Action,aisle(p).selected.ref)).State,'busy');
+    if(mode==='late')now+=8000;
+    if(mode==='expire')now+=MAX_ACCESS_MS;
+    if(mode==='cancel')await r.config({op:'disconnect'});
+    if(mode==='lost')assert.equal((await r.send('sync','recover')).Notice,'switchUncertain');
+    release();await flush();const answer=r.out.find(x=>x.Seq===seq);
+    if(mode==='cancel'||mode==='lost')assert.equal(answer,undefined);
+    else if(mode==='expire')assert.equal(answer.State,'expired');
+    else {assert.equal(answer.Notice,mode==='late'?'switchUncertain':'switched');assert.equal(answer.Store,'Store #19');}
+    assert.ok(!answer?.Buzz && !answer?.Undo);assert.equal(r.advances.length,1);
+    assert.notEqual((await r.send('switchStore',picker.Action,picker.Ref)).Notice,'switched');
+    assert.equal(r.advances.length,1);
+  }
+});
 
 test('edit uses only validated labels from the latest full sync for both directions',async()=>{
   const c=await cartTrial();
@@ -1466,151 +1890,141 @@ function holdRequests(c) {
   }));
   return requests;
 }
-for(const side of ['items','review']) test(side+' malformed paired data outranks outage, not denial or cancellation',async()=>{
-  for(const [kind,peer] of [['shape','offline'],['row','timeout'],['scope','offlineFirst'],['duplicate','deadline'],
-      ['row','denied'],['row','cancel'],['shape','expired'],['nested','offline'],['row','post']]) {
-    const c=await cartTrial(),p=await c.send('sync'),calls=holdRequests(c);
-    const offset=peer==='post'?9:2;
-    c.watch('check',620,p.Action);
-    for(let i=0;i<offset;i++){calls[i].release();await flush();}
-    const pair=calls.slice(offset),bad=pair.find(x=>x.path===trip+'/'+side),other=pair.find(x=>x!==bad);
+for(const side of ['items','review']) test(side+' malformed snapshot never grants an action, including during reconciliation',async()=>{
+  for(const kind of ['shape','row','scope','duplicate','nested'])for(const recovering of [false,true]) {
+    const c=await cartTrial(),p=await c.send('sync'),fetch=c.env.fetch;
+    c.sim.after=()=>{throw Error('response lost');};
     const row={...c.sim.items[0]};
     if(kind==='row')row.quantity={};
     if(kind==='scope')row.listId=999;
     if(kind==='nested')row.storeIds=[-1];
     const rows=kind==='duplicate'?[row,row]:[row];
     const data=kind==='shape'?{bogus:true}:side==='review'?{uncheckedCount:2,stores:[{storeId:5,items:rows}]}:rows;
-    if(peer==='offlineFirst'){other.release({status:503});await flush();}
-    bad.release({text:async()=>envelope(data)});await flush();
-    if(peer==='cancel')await c.config({op:'disconnect'});
-    else if(['deadline','timeout','expired'].includes(peer)) {
-      const delay={deadline:45000,timeout:8000,expired:MAX_ACCESS_MS}[peer];
-      [...c.timers].find(x=>x[1]===delay)[0]();
-    } else if(peer!=='offlineFirst') other.release({status:peer==='denied'?403:503});
-    await flush();other.release();await flush();
-    assert.equal(calls.length,offset+2,kind+':'+peer);assert.equal(c.posts.length,peer==='post'?1:0);
-    const results=c.out.filter(x=>x.Seq===620);
-    assert.deepEqual(results.map(x=>x.State),['cancel','expired'].includes(peer)?[]:[peer==='denied'?'auth':'invalid']);
-    assert.ok(results.every(x=>!x.Action && !x.Undo && !x.Notice && !x.Buzz));
-  }
-});
-test('edit check and undo wait for three paired read barriers on each side of one exclusive POST',async()=>{
-  const c=await cartTrial();let card=await c.send('sync');const calls=holdRequests(c);
-  for(const [seq,op] of [[201,'check'],[202,'undo']]) {
-    calls.length=0;c.watch(op,seq,card.Action);
-    const result=()=>c.out.filter(x=>x.Seq===seq);
-    const reads=[[identity,current],[trip+'/items',trip+'/review'],[current,identity]];
-    const rounds=[...reads,[trip+'/items/85/'+(op==='check'?'check':'uncheck')],...reads];
-    let n=0;
-    for(const paths of rounds) {
-      assert.deepEqual(calls.slice(n).map(x=>x.path),paths);
-      assert.ok(calls.slice(n).every(x=>x.method===(paths.length===1?'POST':'GET')));
-      assert.equal([...c.timers.values()].filter(ms=>ms===45000).length,1);
-      const batch=calls.slice(n);n+=batch.length;
-      if(op==='check')batch.reverse();
-      for(const call of batch) {
-        assert.equal(result().length,0);assert.equal(calls.length,n);
-        assert.equal((await c.send(op,card.Action)).State,'busy');
-        call.release();await flush();
-      }
-    }
-    assert.equal(calls.length,13);assert.equal(result().length,1);card=result()[0];
-    if(op==='check') {assert.equal(card.Buzz,1);assert.equal(card.Undo,'Pears');}
-    else {assert.equal(card.Title,'Pears');assert.ok(!card.Buzz && !card.Undo);}
-    assert.deepEqual([...c.timers.values()],[MAX_ACCESS_MS]);
-  }
-});
-test('edit synchronous read failure stops the batch without a stray GET or POST',async()=>{
-  for(const at of [1,2,7,8]) {
-    const c=await cartTrial(),card=await c.send('sync'),fetch=c.env.fetch;
-    let n=0;
-    c.env.fetch=(url,opt)=>{
-      if(opt.method==='GET' && ++n===at) throw Error('offline');
-      return fetch(url,opt);
+    c.env.fetch=async (url,opt)=>{
+      const response=await fetch(url,opt);
+      return url===base+trip+'/'+side+'?format=json'?{...response,text:async()=>envelope(data)}:response;
     };
-    const page=await c.send('check',card.Action);
-    assert.equal(page.State,'item');assert.equal(n,at+8);assert.equal(page.Notice,at>6?'reconciled':'skipped');
-    assert.equal(c.posts.length,at>6?1:0);assert.ok(!page.Buzz && !page.Undo && page.Action && page.Action!==card.Action);
-    assert.deepEqual([...c.timers.values()],[MAX_ACCESS_MS]);
-    assert.equal((await c.send('check',card.Action)).State,'stale');
+    c.trace.length=0;
+    const answer=await c.send(recovering?'check':'sync',recovering?p.Action:undefined);
+    assert.equal(answer.State,'invalid',kind);assert.ok(!answer.Action && !answer.Buzz && !answer.Undo);
+    assert.deepEqual(c.trace.map(x=>x[0]),[...(recovering?['POST']:[]),...Array(8).fill('GET')]);
+    assert.equal((await c.send('check',p.Action)).State,'stale');
+    assert.equal(c.posts.length,Number(recovering));
   }
 });
-test('edit resets abort both pending reads and discard late bodies and queued deadlines',async()=>{
-  for(const mode of ['cancel','disconnect','expire','deadline','watch']) for(const offset of [0,2,4,7,9,11]) {
+test('an exclusive held POST is the only call for check, selected return and Undo',async()=>{
+  const c=await cartTrial();let card=await c.send('sync');const calls=holdRequests(c);
+  for(const [n,op,id,buzz] of [[201,'check',85,1],[203,'return',61,1],[204,'undo',85,undefined]]) {
+    if(op==='return')card=c.watch('review',n-1);
+    const ref=op==='undo'?undefined:aisle(card).selected.ref;
+    calls.length=0;c.watch(op,n,card.Action,ref);
+    const replies=()=>c.out.filter(x=>x.Seq===n);
+    assert.deepEqual(calls.map(x=>[x.method,x.path]),[['POST',trip+'/items/'+id+'/'+(op==='check'?'check':'uncheck')]]);
+    assert.equal(replies().length,0);
+    assert.equal(c.watch(op,n+1000,card.Action,ref).State,'busy');
+    assert.equal(c.watch('sync',n+1001).State,'busy');assert.equal(calls.length,1);
+    calls[0].release();await flush();
+    assert.equal(calls.length,1);assert.equal(replies().length,1);card=replies()[0];assert.equal(card.Buzz,buzz);
+    assert.deepEqual([...c.timers.values()],[MAX_ACCESS_MS]);
+  }
+  assert.equal(card.Title,'Pears');assert.ok(!card.Undo && !card.Ref);
+});
+test('a duplicate edit Seq never interrupts the original pending outcome',async()=>{
+  for(const ambiguous of [false,true]) {
+    const c=await cartTrial(),p=await c.send('sync'),calls=holdRequests(c),ref=aisle(p).selected.ref;
+    const seq=p.Seq+1, replies=()=>c.out.filter(x=>x.Seq===seq);
+    c.watch('check',seq,p.Action,ref);c.watch('check',seq,p.Action,ref);
+    assert.equal(calls.length,1);assert.equal(replies().length,0);
+    calls[0].release(ambiguous?{text:async()=>'{'}:null);await flush();
+    if(ambiguous) {
+      c.watch('check',seq,p.Action,ref);assert.equal(replies().length,0);
+      for(let i=1;i<=8;i++){assert.equal(calls[i].method,'GET');calls[i].release();await flush();}
+    }
+    assert.equal(replies().length,1);assert.equal(replies()[0].Buzz,ambiguous?undefined:1);
+    assert.equal(replies()[0].Notice,ambiguous?'reconciled':undefined);
+    c.watch('check',seq,p.Action,ref);assert.equal(calls.length,ambiguous?9:1);
+  }
+});
+test('lost watch delivery makes one recovery read attempt even if its first GET is offline',async()=>{
+  const c=await cartTrial(),p=await c.send('sync');await c.send('check',p.Action);
+  const network=c.env.fetch,methods=[];c.env.fetch=(url,opt)=>{methods.push(opt.method);throw Error('offline');};
+  const failed=await c.send('sync','recover');assert.equal(failed.State,'offline');
+  assert.deepEqual(methods,['GET']);assert.ok(!failed.Action && !failed.Buzz && !failed.Undo);
+  c.env.fetch=network;const next=await c.send('sync','recover');assert.ok(next.Action && !next.Buzz && !next.Undo);
+  assert.equal(next.Notice,'reconciled');assert.equal(c.posts.length,1);
+});
+test('an offline POST and a synchronous read failure do not make a third attempt',async()=>{
+  const c=await cartTrial(),card=await c.send('sync'),fetch=c.env.fetch,methods=[];
+  c.env.fetch=(url,opt)=>{methods.push(opt.method);throw Error('offline');};
+  const page=await c.send('check',card.Action);
+  assert.equal(page.State,'unknown');assert.deepEqual(methods,['POST','GET']);
+  assert.ok(!page.Buzz && !page.Undo && !page.Action);
+  assert.deepEqual([...c.timers.values()],[MAX_ACCESS_MS]);
+  assert.equal((await c.send('check',card.Action)).State,'stale');
+  c.env.fetch=fetch;assert.ok((await c.send('sync')).Action);
+});
+test('cart reset, expiry or read deadline aborts a held reconciliation body, never its successor',async()=>{
+  for(const mode of ['cancel','disconnect','expire','deadline','watch'])for(const position of [0,4,7]) {
     const c=await cartTrial(),card=await c.send('sync'),calls=holdRequests(c);
     const event=c.out.find(x=>x.State==='confirmCart').Token;
-    c.watch('check',501,card.Action);
-    const timer=ms=>[...c.timers].find(x=>x[1]===ms)[0],deadline=timer(45000);
-    for(let i=0;i<offset;i++){calls[i].release();await flush();}
-    const pair=calls.slice(offset);assert.equal(pair.length,2);
-    let releaseBody;
-    pair[0].release({text:()=>new Promise(resolve=>releaseBody=resolve)});await flush();
+    c.watch('check',501,card.Action);calls[0].release({text:async()=>'{'});await flush();
+    for(let i=1;i<=position;i++){calls[i].release();await flush();}
+    const held=calls[position+1];assert.equal(held.method,'GET');
+    let releaseBody;held.release({text:()=>new Promise(resolve=>releaseBody=resolve)});await flush();assert.ok(releaseBody);
+    const timer=ms=>[...c.timers].find(x=>x[1]===ms)[0],deadline=timer(18000);
     if(mode==='deadline')deadline();
     else if(mode==='expire')timer(MAX_ACCESS_MS)();
     else if(mode==='cancel')assert.equal(c.watch('cancel',502,event).State,'setup');
     else if(mode==='watch')c.watch('disconnect',502);
     else await c.config({op:mode});
-    assert.ok(pair.every(x=>x.signal.aborted));
-    if(mode==='deadline') {
-      assert.equal(calls.length,offset+3);assert.equal(calls.at(-1).method,'GET');
-      const again=timer(18000);deadline();assert.equal(calls.length,offset+3);
-      again();again();assert.ok(calls.at(-1).signal.aborted);assert.deepEqual([...c.timers.values()],[MAX_ACCESS_MS]);
-    } else assert.equal(c.timers.size,0);
+    assert.ok(held.signal.aborted);
     const replies=c.out.filter(x=>x.Seq===501);
-    assert.deepEqual(replies.map(x=>x.State),mode==='deadline'?[offset>6?'unknown':'timeout']:[]);
-    const n=c.out.length;pair[1].release();releaseBody(envelope({}));await flush();
-    deadline();assert.equal(c.out.length,n);assert.equal(calls.length,offset+(mode==='deadline'?3:2));
-    assert.equal(c.posts.length,offset>6?1:0);
-    if(mode==='deadline'){c.watch('sync',503);assert.equal(calls.length,offset+4);assert.equal(calls.at(-1).method,'GET');await c.config({op:'disconnect'});}
+    assert.deepEqual(replies.map(x=>x.State),mode==='deadline'?['unknown']:[]);
+    const n=c.out.length;releaseBody(envelope({}));await flush();deadline();
+    assert.equal(c.out.length,n);assert.equal(calls.length,position+2);
+    assert.deepEqual([...c.timers.values()],mode==='deadline'?[MAX_ACCESS_MS]:[]);
+    assert.deepEqual(calls.map(x=>x.method),['POST',...Array(position+1).fill('GET')]);
+    if(mode==='deadline'){c.watch('sync',503);assert.equal(calls.at(-1).method,'GET');await c.config({op:'disconnect'});}
     else assert.equal(c.watch('sync',503).State,'setup');
   }
 });
-test('edit denial or revoked membership cannot be masked by a failed sibling read',async()=>{
-  for(const offset of [0,4,7,11]) for(const failure of ['auth','solo','replaced','forbidden','identity']) {
-    const c=await cartTrial(),card=await c.send('sync'),calls=holdRequests(c);
-    c.watch('check',501,card.Action);
-    for(let i=0;i<offset;i++){calls[i].release();await flush();}
-    const pair=calls.slice(offset),bad=pair.find(x=>x.path===(failure==='identity'?identity:current));
-    const other=pair.find(x=>x!==bad);
-    other.release({status:503});await flush();
-    if(failure==='forbidden')bad.release({status:403});
-    else {
+test('access denial or replacement during a GET-only reconciliation ends the old grant',async()=>{
+  for(const failure of ['auth','removed','replaced','forbidden','identity','closed']) {
+    const c=await cartTrial(),card=await c.send('sync');c.trace.length=0;
+    c.sim.after=()=>{
+      if(failure==='forbidden')c.sim.status=403;
       if(failure==='auth')c.sim.session.memberIds=[];
-      if(failure==='solo')c.sim.session.memberIds.push('peer');
+      if(failure==='removed')c.sim.session.memberIds=['peer'];
       if(failure==='replaced')c.sim.session.id++;
       if(failure==='identity')c.sim.account='other';
-      bad.release();
-    }
-    await flush();const replies=c.out.filter(x=>x.Seq===501);
-    assert.deepEqual(replies.map(x=>x.State),[['identity','forbidden'].includes(failure)?'auth':failure]);
-    assert.ok(!replies[0].Action && !replies[0].Undo && !replies[0].Buzz);
-    assert.equal(c.posts.length,offset>6?1:0);assert.equal(c.timers.size,0);
-    assert.equal(c.watch('sync',502).State,'setup');
+      if(failure==='closed')c.sim.session=null;
+      throw Error('write response lost');
+    };
+    const r=await c.send('check',card.Action);
+    assert.equal(r.State,['identity','forbidden','removed'].includes(failure)?'auth':failure);
+    assert.ok(!r.Action && !r.Undo && !r.Buzz);
+    assert.deepEqual(c.trace.map(x=>x[0]),['POST','GET',...(['identity','forbidden'].includes(failure)?[]:['GET'])]);
+    assert.equal(c.timers.size,0);assert.equal((await c.send('sync')).State,'setup');
   }
 });
-test('edit read setup failures cancel any active peer, even if abort itself throws',async()=>{
+test('unavailable request controls block the POST; abort failures cannot revive it',async()=>{
   for(const mode of ['timer','request','abort']) {
     const c=await cartTrial(),card=await c.send('sync'),calls=holdRequests(c);
     const timer=c.env.setTimeout,Request=c.env.Request,Abort=c.env.AbortController;
-    if(mode==='timer') c.env.setTimeout=(fn,ms)=>{
-      if(ms===8000 && calls.length===1)throw Error('timer unavailable');
-      return timer(fn,ms);
-    };
-    if(mode==='request') c.env.Request=class extends Request {
-      constructor(...args){super(...args);if(calls.length===1)throw Error('request unavailable');}
-    };
-    if(mode==='abort') c.env.AbortController=class extends Abort {
-      abort(){super.abort();throw Error('abort failed');}
-    };
+    if(mode==='timer') {let count=0;c.env.setTimeout=(fn,ms)=>{
+      if(ms===8000 && ++count===2)throw Error('transport timer unavailable');return timer(fn,ms);
+    };}
+    if(mode==='request') c.env.Request=class extends Request {constructor(){throw Error('request unavailable');}};
+    if(mode==='abort') c.env.AbortController=class extends Abort {abort(){super.abort();throw Error('abort failed');}};
     c.watch('check',501,card.Action);
-    if(mode==='abort')assert.equal(c.watch('disconnect',502).State,'setup');
-    else assert.equal(c.out.at(-1).State,'blocked');
-    assert.equal(calls.length,mode==='abort'?2:1);assert.ok(calls.every(x=>x.signal.aborted));
-    const n=c.out.length;calls.forEach(x=>x.release());await flush();
-    assert.equal(c.out.length,n);assert.equal(c.timers.size,0);assert.equal(c.posts.length,0);
+    if(mode==='abort') {
+      assert.equal(c.watch('sync',502,'recover').State,'blocked');assert.equal(calls.length,1);
+      assert.ok(calls[0].signal.aborted);calls[0].release({text:async()=>envelope({success:true})});
+    }else {assert.equal(c.out.at(-1).State,'blocked');assert.equal(calls.length,0);}
+    const n=c.out.length;await flush();assert.equal(c.out.length,n);assert.equal(c.timers.size,0);
   }
 });
-test('edit view requires sole canonical owner and pins first active scope',async()=>{
+test('edit view requires a valid member roster and pins first active scope across bracket reads',async()=>{
   const {sim,send,posts}=await cartTrial();const session=sim.session;sim.session=null;
   assert.equal((await send('sync')).State,'none');sim.session=session;
   const a=await send('sync');assert.equal(a.Hint,'EDIT');assert.equal(a.Title,'Pears');
@@ -1619,12 +2033,12 @@ test('edit view requires sole canonical owner and pins first active scope',async
   const review=await send('review');assert.match(review.Action,/^[0-9a-f]{32}$/);
   assert.notEqual(review.Action,n.Action);assert.equal(review.Undo,undefined);assert.equal(posts.length,0);
   sim.session.id++;assert.equal((await send('sync')).State,'replaced');assert.equal((await send('sync')).State,'setup');
-  for(const change of [s=>s.userId='else',s=>s.memberIds.push('else'),s=>s.stores.push({storeId:6})]) {
-    const c=await cartTrial();change(c.sim.session);assert.equal((await c.send('sync')).State,'solo');
-    assert.equal((await c.send('sync')).State,'setup');assert.equal(c.posts.length,0);
+  for(const change of [s=>s.userId='else',s=>s.memberIds.push('demo'),s=>s.memberIds.push(' '),s=>s.memberIds.push(42)]) {
+    const c=await cartTrial();change(c.sim.session);const bad=await c.send('sync');assert.equal(bad.State,'invalid');
+    assert.ok(!bad.Action && !bad.Rows);assert.equal(c.posts.length,0);
   }
   const c=await cartTrial();c.sim.intercept=(p,data,calls)=>{if(calls.length===7)c.sim.session.memberIds.push('other');};
-  assert.equal((await c.send('sync')).State,'solo');assert.equal(c.posts.length,0);
+  assert.equal((await c.send('sync')).State,'stale');assert.equal(c.posts.length,0);
 });
 test('edit stale check does not consume the current list action',async()=>{
   const {send,watch,posts,trace}=await cartTrial();
@@ -1653,19 +2067,152 @@ test('edit ineligible operation leaves the valid action usable',async()=>{
   assert.equal((await send('undo',p.Action)).State,'stale');assert.equal(posts.length,0);
   assert.equal((await send('check',p.Action)).Undo,'Pears');assert.equal(posts.length,1);
 });
-test('edit checks selected stable ID only after fresh reads and proves resulting cart',async()=>{
+test('one acknowledged check targets the selected stable ID without a supporting GET',async()=>{
   const {send,sim,trace,posts}=await cartTrial();sim.items[1].restocks=[];
   const first=await send('sync'),bread=await send('next');assert.equal(bread.Group,'Bakery');
   assert.equal((await send('check',first.Action)).State,'stale');assert.equal(posts.length,0);
   const fresh=await send('sync');assert.equal(fresh.Title,bread.Title);trace.length=0;
   const p=await send('check',fresh.Action);
   assert.equal(posts.length,1);assert.equal(posts[0].url,base+trip+'/items/23/check?format=json');
-  const gets=[identity,current,trip+'/items',trip+'/review',current,identity].map(path=>['GET',path]);
-  assert.deepEqual(trace,[...gets,['POST',trip+'/items/23/check'],...gets]);
+  assert.deepEqual(trace,[['POST',trip+'/items/23/check']]);
   assert.equal(p.Title,'Oat milk');assert.equal(p.Progress,'2/4 here');assert.equal(p.Hint,'EDIT');
   assert.equal(p.Buzz,1);assert.equal(p.Undo,bread.Title);assert.notEqual(p.Action,fresh.Action);
   assert.equal((await send('check',fresh.Action)).State,'stale');assert.equal(posts.length,1);
   assert.equal((await send('review')).Title,'Carrots');assert.equal((await send('next')).Title,bread.Title);
+});
+test('local moves preserve known list order across duplicate names and window edges',async()=>{
+  const c=await cartTrial();
+  Object.assign(c.sim.session,{allStores:true,activeStoreId:null,stores:[{storeId:5},{storeId:6}]});
+  c.sim.cart[0].storeId=null;
+  c.sim.items=Array.from({length:12},(_,i)=>({...c.sim.items[0],id:501+i,name:'Fruit',quantity:String(i)}));
+  const first=await c.send('sync'),old=aisle(first).rows;
+  c.trace.length=0;
+  const checked=await c.send('check',first.Action,old[7].ref);
+  assert.equal(checked.Store,'Combined');assert.equal(checked.Progress,'2/13 here');
+  assert.deepEqual(aisle(checked).rows.slice(0,7).map(r=>r.ref),old.slice(0,7).map(r=>r.ref));
+  assert.equal(aisle(checked).selected.qty,'8');
+  const restored=await c.send('undo',checked.Action),a=aisle(restored);
+  assert.equal(a.selected.ref,old[7].ref);assert.equal(restored.Progress,'1/13 here');
+  assert.deepEqual(a.rows.map(r=>r.qty),['5','6','7','8','9','10','11','0']);
+  assert.deepEqual(c.trace,[['POST',trip+'/items/508/check'],['POST',trip+'/items/508/uncheck']]);
+});
+test('an unchecked row assigned to a different fixed store cannot receive an action',async()=>{
+  const c=await cartTrial();c.sim.items[0].storeIds=[9];
+  const p=await c.send('sync');assert.equal(p.State,'invalid');assert.ok(!p.Action);
+  assert.equal((await c.send('check',p.Action)).State,'stale');assert.equal(c.posts.length,0);
+});
+test('returning and picking a pre-existing row keeps cart identity and order across a large window',async()=>{
+  const c=await cartTrial();c.sim.cart[0].items=Array.from({length:12},(_,i)=>({...c.sim.cart[0].items[0],
+    id:401+i,name:'Fruit',quantity:String(i)}));
+  await c.send('sync');const p=await c.send('review'),old=aisle(p).rows;c.trace.length=0;
+  const r=await c.send('return',p.Action,old[7].ref),after=aisle(r);
+  assert.equal(r.Ref,old[7].ref);assert.equal(r.Buzz,1);assert.equal(after.total,11);
+  assert.deepEqual(after.rows.slice(0,7).map(x=>x.ref),old.slice(0,7).map(x=>x.ref));assert.equal(after.selected.qty,'8');
+  const list=await c.send('list');assert.equal(aisle(list).selected.qty,'7');assert.equal(list.Progress,'11/15 here');
+  const next=await c.send('check',list.Action,aisle(list).selected.ref);assert.equal(next.Progress,'12/15 here');
+  const restored=await c.send('review');assert.equal(aisle(restored).total,12);assert.equal(aisle(restored).selected.qty,'8');
+  assert.deepEqual(c.trace,[['POST',trip+'/items/408/uncheck'],['POST',trip+'/items/408/check']]);
+});
+test('refresh places a returned pre-existing row in Pantry order without clearing a confirmed Undo',async()=>{
+  const c=await cartTrial(),list=await c.send('sync');
+  const check=await c.send('check',list.Action),cart=await c.send('review');
+  const returned=await c.send('return',cart.Action,aisle(cart).selected.ref);
+  assert.equal(returned.Buzz,1);assert.equal(returned.Undo,'Pears');
+  const local=await c.send('list'),old=aisle(local);
+  assert.equal(old.rows.at(-1).title,'Carrots');assert.equal(old.selected.ref,old.rows.at(-1).ref);
+  c.trace.length=0;
+  const fresh=await c.send('sync',undefined,old.selected.ref),server=aisle(fresh);
+  assert.equal(server.rows[0].ref,old.selected.ref);assert.equal(server.selected.ref,old.selected.ref);
+  assert.equal(fresh.Undo,'Pears');assert.notEqual(fresh.Action,local.Action);assert.ok(!fresh.Notice && !fresh.Buzz && !fresh.Ref);
+  assert.deepEqual(c.trace.map(x=>x[0]),Array(8).fill('GET'));
+  assert.equal((await c.send('undo',local.Action)).State,'stale');c.trace.length=0;
+  const undone=await c.send('undo',fresh.Action);
+  assert.equal(aisle(undone).selected.ref,check.Ref);assert.equal(undone.Progress,'0/4 here');
+  assert.deepEqual(c.trace,[['POST',trip+'/items/85/uncheck']]);
+});
+test('refresh adopts a changed cart order but keeps the last confirmed row as Undo',async()=>{
+  const c=await cartTrial(),list=await c.send('sync');
+  await c.send('check',list.Action);const cart=await c.send('review'),selected=aisle(cart).selected;
+  c.sim.cart[0].items.reverse();const fresh=await c.send('sync',undefined,selected.ref);
+  assert.deepEqual(aisle(fresh).rows.map(row=>row.title),['Pears','Carrots']);
+  assert.equal(aisle(fresh).selected.ref,selected.ref);assert.equal(fresh.Undo,'Pears');
+  assert.ok(!fresh.Notice && !fresh.Buzz && !fresh.Ref && fresh.Action!==cart.Action);
+  assert.equal((await c.send('undo',cart.Action)).State,'stale');
+  assert.equal((await c.send('undo',fresh.Action)).Title,'Pears');
+  assert.equal(c.posts.at(-1).url,base+trip+'/items/85/uncheck?format=json');
+});
+test('explicit rejection restores the picked row locally without credit or retries',async()=>{
+  const c=await cartTrial(),p=await c.send('sync'),pick=aisle(p).rows[1];
+  c.sim.ignore=true;c.sim.response={text:async()=>envelope({success:false})};c.trace.length=0;
+  const r=await c.send('check',p.Action,pick.ref);
+  assert.equal(r.Notice,'rejected');assert.equal(aisle(r).selected.ref,pick.ref);assert.equal(r.Progress,p.Progress);
+  assert.ok(r.Action && r.Action!==p.Action && !r.Buzz && !r.Ref && !r.Undo);
+  assert.deepEqual(c.trace,[['POST',trip+'/items/23/check']]);
+});
+for(const op of ['check','return','undo'])test('a refused '+op+' leaves the confirmed duplicate-name Undo on its exact row',async()=>{
+  const c=await cartTrial();
+  for(const [i,row] of c.sim.items.slice(0,2).entries())Object.assign(row,{name:'Tomato',quantity:String(i+1)});
+  const first=await c.send('sync'),[twin,chosen]=aisle(first).rows;
+  const got=await c.send('check',first.Action,chosen.ref);assert.equal(got.Undo,'Tomato');
+  const before=op==='return'?await c.send('review'):got;
+  const pick=op==='check'?twin:op==='return'?aisle(before).rows[0]:undefined;
+  if(op==='return')assert.equal(pick.title,'Carrots');
+  c.sim.ignore=true;c.sim.response={text:async()=>envelope({success:false})};c.trace.length=0;
+  const refused=await c.send(op,before.Action,pick?.ref);
+  assert.equal(refused.Notice,'rejected');assert.equal(refused.State,before.State);
+  assert.equal(refused.Progress,before.Progress);assert.ok(!refused.Buzz && !refused.Ref);
+  if(pick)assert.equal(aisle(refused).selected.ref,pick.ref);
+  assert.deepEqual(c.trace,[['POST',trip+'/items/'+{check:'85/check',return:'61/uncheck',undo:'23/uncheck'}[op]]]);
+  assert.equal(refused.Undo,'Tomato');assert.ok(refused.Action && refused.Action!==before.Action);
+  assert.equal((await c.send('undo',before.Action)).State,'stale');
+  c.sim.ignore=false;c.sim.response=null;c.trace.length=0;
+  const undone=await c.send('undo',refused.Action);
+  assert.equal(aisle(undone).selected.ref,chosen.ref);assert.equal(undone.Qty,'2');assert.ok(!undone.Undo && !undone.Buzz);
+  assert.deepEqual(c.trace,[['POST',trip+'/items/23/uncheck']]);
+});
+test('lost response without a server move resumes only from a new validated read, never credits the pick',async()=>{
+  const c=await cartTrial(),p=await c.send('sync');c.trace.length=0;
+  c.sim.ignore=true;c.sim.after=()=>{throw Error('lost response');};
+  const r=await c.send('check',p.Action);
+  assert.equal(r.Notice,'reconciled');assert.equal(r.Progress,p.Progress);assert.ok(r.Action && !r.Buzz && !r.Ref && !r.Undo);
+  assert.deepEqual(c.trace,[['POST',trip+'/items/85/check'],...[identity,current,house+'/stores',house+'/categories',
+    trip+'/items',trip+'/review',current,identity].map(path=>['GET',path])]);
+  assert.equal((await c.send('check',p.Action)).State,'stale');assert.equal(c.posts.length,1);
+  c.sim.ignore=false;c.sim.after=null;
+  assert.equal((await c.send('check',r.Action,aisle(r).selected.ref)).Buzz,1);
+});
+test('a sequence at or behind the issued action cannot spend it',async()=>{
+  const c=await cartTrial(),p=await c.send('sync'),ref=aisle(p).selected.ref;
+  assert.equal(c.watch('check',p.Seq,p.Action,ref).State,'stale');
+  assert.equal(c.watch('check',p.Seq-1,p.Action,ref).State,'stale');
+  assert.equal(c.posts.length,0);
+  assert.equal((await c.send('check',p.Action,ref)).Buzz,1);
+});
+test('the first sequence after the native wrap can spend a current action',async()=>{
+  const c=await cartTrial();c.watch('sync',2147483647);await flush();const p=c.out.at(-1),ref=aisle(p).selected.ref;
+  c.watch('check',1,p.Action,ref);await flush();const answer=c.out.at(-1);
+  assert.equal(answer.Seq,1);assert.equal(answer.Buzz,1);assert.equal(answer.Ref,ref);assert.equal(c.posts.length,1);
+});
+test('a positive POST reply at the request cutoff with suspended timers only reconciles',async()=>{
+  const b=boot(!!process.env.BUNDLE);let clock=100;b.env.now=()=>clock;b.events.ready();await authorizeEdit(b);
+  const c=await cartTrial(b),p=await c.send('sync');c.trace.length=0;
+  let release;c.sim.after=()=>new Promise(r=>release=r);
+  c.watch('check',601,p.Action);await flush();assert.equal(c.posts.length,1);
+  clock+=8000;release();await flush();
+  const answer=c.out.filter(x=>x.Seq===601);assert.equal(answer.length,1);
+  assert.equal(answer[0].Notice,'reconciled');assert.ok(!answer[0].Buzz && !answer[0].Undo && !answer[0].Ref);
+  assert.deepEqual(c.trace.map(x=>x[0]),['POST',...Array(8).fill('GET')]);
+});
+test('a matching OCS refusal is explicit; a redirect status is not a cart answer',async()=>{
+  const rejection=JSON.stringify({ocs:{meta:{status:'failure',statuscode:409},data:null}});
+  for(const kind of ['ocs','redirect']) {
+    const c=await cartTrial(),p=await c.send('sync');c.trace.length=0;
+    c.sim.ignore=true;c.sim.response=kind==='ocs'?{status:409,text:async()=>rejection}:{status:302};
+    const result=await c.send('check',p.Action);
+    assert.ok(!result.Buzz && !result.Undo && !result.Ref);
+    assert.equal(kind==='ocs'?result.Notice:result.State,kind==='ocs'?'rejected':'blocked');
+    assert.deepEqual(c.trace,[['POST',trip+'/items/85/check']]);
+  }
 });
 test('edit own last undo from review refresh and completion restores exact item',async()=>{
   const {send,sim,posts}=await cartTrial();sim.items[0].restocks=[];
@@ -1683,41 +2230,33 @@ test('edit own last undo from review refresh and completion restores exact item'
   assert.equal(posts.at(-1).url,base+trip+'/items/92/uncheck?format=json');
   assert.equal((await send('undo',p.Action)).State,'stale');assert.equal(posts.length,6);
 });
-test('edit revokes undo after a remote change even across refresh; proof excludes stock projections',async()=>{
+test('refresh revokes Undo on observed row or label changes but ignores differing stock projections',async()=>{
   for(const change of [s=>s.cart[0].items.at(-1).name='Other',s=>s.cart[0].items.at(-1).storeIds=[],
     s=>s.cart[0].items.at(-1).updatedAt++,s=>s.cart[0].storeId=9,s=>s.items[0].quantity='changed',
-    s=>s.cart[0].items.at(-1).checkedBy='else',s=>s.cart[0].items.pop()]) {
-    const c=await cartTrial();const a=await c.send('sync');const p=await c.send('check',a.Action);assert.equal(p.Undo,'Pears');
-    change(c.sim);const now=await c.send('sync');assert.ok(!now.Undo,String(change));
+    s=>s.cart[0].items.at(-1).checkedBy='else',s=>s.cart[0].items.pop(),s=>s.categories[0].name='New name',s=>s.extra=1]) {
+    const c=await cartTrial();const a=await c.send('sync'),p=await c.send('check',a.Action);assert.equal(p.Undo,'Pears');
+    change(c.sim);const now=await c.send('sync');assert.ok(!now.Undo,String(change));assert.equal(now.Notice,'changed');
     assert.equal((await c.send('undo',now.Action)).State,'stale');assert.equal(c.posts.length,1);
   }
-  for(const change of [s=>s.items[0].updatedAt++,s=>s.items[0].name='Changed',s=>s.items[0].storeIds=[],
-    s=>s.items.shift(),s=>s.session.id++,s=>s.session.memberIds.push('peer'),s=>s.session.userId='peer',s=>s.session=null,
-    s=>{s.session.activeStoreId=6;s.session.stores=[{storeId:6}]},s=>s.account='else']) {
-    const c=await cartTrial();const a=await c.send('sync');change(c.sim);
-    const p=await c.send('check',a.Action);assert.ok(!p.Buzz && !p.Undo);assert.equal(c.posts.length,0,String(change));
-  }
+  const c=await cartTrial(),p=await c.send('sync');await c.send('check',p.Action);
+  c.sim.cart[0].items.at(-1).restock={newPreview:[1,2]};c.sim.items[0].restocks=[{newPreview:true}];
+  const same=await c.send('sync');assert.equal(same.Undo,'Pears');assert.ok(!same.Notice && !same.Buzz);
 });
-test('edit uncertain outcomes require matching target before resuming without credit',async()=>{
-  for(const mode of ['lost','failure','noMove','renamed','other','checker','store','bad','offline']) {
+test('malformed mutation acknowledgements and lost responses cannot credit a successful move',async()=>{
+  for(const mode of ['empty','string','number','bad','meta','http','offline']) {
     const c=await cartTrial();const a=await c.send('sync');c.trace.length=0;
-    if(mode==='noMove')c.sim.ignore=true;
-    if(mode==='failure')c.sim.response={text:async()=>envelope({success:false})};
+    if(mode==='empty'||mode==='string'||mode==='number')c.sim.response={text:async()=>envelope(
+      mode==='empty'?{}:{success:mode==='string'?'true':1})};
     if(mode==='bad')c.sim.response={text:async()=>'invalid'};
-    c.sim.after=()=>{
-      if(mode==='lost')throw Error('response lost');
-      if(mode==='offline')c.sim.status=503;
-      if(mode==='renamed')c.sim.cart[0].items.at(-1).name='Changed';
-      if(mode==='other')c.sim.items[0].updatedAt++;
-      if(mode==='checker')c.sim.cart[0].items.at(-1).checkedBy='else';
-      if(mode==='store')c.sim.cart[0].storeId=9;
-    };
-    const p=await c.send('check',a.Action);const locked=['noMove','checker','store'].includes(mode);
-    assert.equal(p.State,locked||mode==='offline'?'unknown':'item',mode);assert.ok(!p.Buzz && !p.Undo && !p.Ref);
+    if(mode==='meta')c.sim.response={text:async()=>JSON.stringify({ocs:{meta:{status:'failure',statuscode:200},data:{success:true}}})};
+    if(mode==='http')c.sim.response={status:502};
+    if(mode==='offline')c.sim.after=()=>{c.sim.status=503;throw Error('connection lost');};
+    const p=await c.send('check',a.Action);
+    assert.equal(p.State,mode==='offline'?'unknown':'item',mode);assert.ok(!p.Buzz && !p.Undo && !p.Ref);
     if(p.State==='item')assert.ok(p.Notice==='reconciled' && p.Action && p.Action!==a.Action);
-    assert.equal(c.posts.length,1);assert.deepEqual(c.trace.slice(6,8),[['POST',trip+'/items/85/check'],['GET',identity]]);
-    c.sim.status=200;const r=await c.send('sync');assert.ok(!r.Undo && !r.Buzz,mode);
-    if(locked)assert.ok(!r.Action && !r.Hint);else assert.ok(r.Action && r.Hint==='EDIT');
+    else assert.ok(!p.Action);
+    assert.equal(c.posts.length,1);assert.deepEqual(c.trace.map(x=>x[0]),['POST',...Array(mode==='offline'?1:8).fill('GET')]);
+    c.sim.status=200;const r=await c.send('sync');assert.ok(r.Action && !r.Undo && !r.Buzz,mode);
     assert.equal((await c.send('check',a.Action)).State,'stale');assert.equal(c.posts.length,1);
   }
 });
@@ -1746,22 +2285,14 @@ test('shopping sign-in grants only after watch approval; no writes until a delib
     assert.ok(opt.headers.Authorization);assert.equal(opt.redirect,'error');assert.equal(opt.credentials,'omit');
   }
 });
-test('edit slow or suspended precheck cannot submit after deadline even with timers suspended',async()=>{
-  const b=boot(!!process.env.BUNDLE);let clock=100;b.env.now=()=>clock;b.events.ready();await authorizeEdit(b);
-  const c=await cartTrial(b),a=await c.send('sync');let count=0;
-  c.sim.intercept=()=>{if(++count===6)clock+=18000;};
-  const p=await c.send('check',a.Action);assert.equal(c.posts.length,0);assert.equal(p.State,'item');
-  assert.ok(!p.Buzz && !p.Undo && p.Notice==='skipped');assert.ok((await c.send('sync')).Action);
-});
-test('external changes during precheck stop this pick and refresh without reapproval',async()=>{
-  const c=await cartTrial(),p=await c.send('sync');c.sim.cart[0].items.push(c.sim.items.pop());
-  const bad=await c.send('check',p.Action);assert.equal(c.posts.length,0);assert.equal(bad.Notice,'unsent');
-  assert.ok(bad.Action && bad.Hint==='EDIT' && !bad.Undo && !bad.Buzz && !bad.Ref);assert.equal(bad.Progress,'2/4 here');
-  const fresh=await c.send('sync');assert.ok(fresh.Action && !fresh.Undo && !fresh.Notice);
-  assert.equal((await c.send('check',p.Action)).State,'stale');assert.equal(c.posts.length,0);
-  const d=await cartTrial();const a=await d.send('sync');const b=await d.send('check',a.Action);
-  d.sim.cart[0].items.at(-1).name='Changed';const r=await d.send('sync');assert.ok(r.Action && !r.Undo && r.Notice==='changed');
-  assert.equal((await d.send('undo',b.Action)).State,'stale');assert.equal(d.posts.length,1);
+test('observing a new account, trip, owner or route, or missing caller, revokes the old action',async()=>{
+  for(const [code,change] of [['replaced',s=>s.session.id++],['auth',s=>s.session.memberIds=['peer']],
+    ['replaced',s=>{s.session.userId='peer';s.session.memberIds.push('peer')}],['closed',s=>s.session=null],
+    ['replaced',s=>{s.session.activeStoreId=6;s.session.stores=[{storeId:6}]}],['auth',s=>s.account='else']]) {
+    const c=await cartTrial(),p=await c.send('sync');change(c.sim);
+    const fresh=await c.send('sync');assert.equal(fresh.State,code);assert.ok(!fresh.Action && !fresh.Buzz && !fresh.Undo);
+    assert.equal((await c.send('check',p.Action,aisle(p).selected.ref)).State,'setup');assert.equal(c.posts.length,0);
+  }
 });
 test('edit delayed post duplicate restart cancellation expiry and lost reply do not replay',async()=>{
   const prev=await cartTrial(),old=(await prev.send('sync')).Action;
@@ -1772,11 +2303,11 @@ test('edit delayed post duplicate restart cancellation expiry and lost reply do 
     c.sim.after=()=>new Promise(r=>finish=r);
     c.watch('check',500,a.Action);await flush();assert.equal(c.posts.length,1);
     assert.equal((await c.send('check',a.Action)).State,'busy');assert.equal((await c.send('sync')).State,'busy');
-    const timer=ms=>[...c.timers].find(x=>x[1]===ms)[0]();
+    const timer=(ms,i=0)=>[...c.timers].filter(x=>x[1]===ms)[i][0]();
     if(mode==='cancel')assert.equal(c.watch('cancel',504,event).State,'setup');
-    if(mode==='timeout')timer(45000);
+    if(mode==='timeout')timer(8000);
     if(mode==='expired')timer(MAX_ACCESS_MS);
-    if(mode==='drop')timer(8000);
+    if(mode==='drop')timer(8000,1);
     if(mode!=='reply')assert.ok(c.posts[0].opt.signal.aborted);
     finish();await flush();const replies=c.out.filter(x=>x.Seq===500);
     if(mode==='cancel'||mode==='expired')assert.equal(replies.length,0);
@@ -1785,15 +2316,16 @@ test('edit delayed post duplicate restart cancellation expiry and lost reply do 
     await c.send('check',a.Action);assert.equal(c.posts.length,1);
   }
 });
-test('edit rejects impossible remaining count before POST and checks nullable store on real projections',async()=>{
+test('edit rejects impossible remaining count on authoritative refresh and handles nullable store projections',async()=>{
   const c=await cartTrial(),p=await c.send('sync');c.sim.extra=-3;
-  const bad=await c.send('check',p.Action);assert.equal(c.posts.length,0);assert.equal(bad.State,'invalid');
-  const d=await cartTrial();d.sim.extra=-3;const badFirst=await d.send('sync');assert.ok(!badFirst.Action);
+  const bad=await c.send('sync');assert.equal(bad.State,'invalid');assert.ok(!bad.Action);
+  assert.equal((await c.send('check',p.Action,aisle(p).selected.ref)).State,'stale');assert.equal(c.posts.length,0);
   for(const allStores of [true,false]) {
     const e=await cartTrial();Object.assign(e.sim.session,{allStores,activeStoreId:null,stores:allStores?[{storeId:5},{storeId:6}]:[]});
     e.sim.cart[0].storeId=null;
-    const a=await e.send('sync'),b=await e.send('check',a.Action);assert.equal(b.Buzz,1);assert.equal(b.Undo,'Pears');
-    assert.equal((await e.send('undo',b.Action)).Title,'Pears');assert.equal(e.posts.length,2);
+    const a=await e.send('sync');e.trace.length=0;const b=await e.send('check',a.Action);
+    assert.equal(b.Store,allStores?'Combined':'Any store');assert.equal(b.Buzz,1);assert.equal(b.Undo,'Pears');
+    assert.equal((await e.send('undo',b.Action)).Title,'Pears');assert.deepEqual(e.trace.map(x=>x[0]),['POST','POST']);
   }
 });
 test('phone rejects legacy read grants at verification and proceed, with no credential handoff',async()=>{
@@ -1805,16 +2337,18 @@ test('phone rejects legacy read grants at verification and proceed, with no cred
     assert.ok(!ui.calls.some(([,m])=>m.op==='connectSave'));assert.equal(get('code').textContent,'');
   }
 });
-test('edit authorization rejected or redirected at write closes without forwarding; lost uncheck reconciles',async()=>{
-  for(const kind of ['redirect','forbidden','lostUncheck','replaced','revoked']) {
+test('write denial or untrusted URL ends access; a lost uncheck revalidates before offering an action',async()=>{
+  for(const kind of ['redirect','forbidden','ocsDenied','lostUncheck','replaced','revoked']) {
     const c=await cartTrial();const a=await c.send('sync');const b=await c.send('check',a.Action);
     if(kind==='redirect')c.sim.response={redirected:true,url:'https://other.invalid/'};
     if(kind==='forbidden')c.sim.response={status:403};
+    if(kind==='ocsDenied')c.sim.response={text:async()=>JSON.stringify({ocs:{meta:{status:'failure',statuscode:403},data:{success:true}}})};
     if(kind==='lostUncheck')c.sim.after=()=>{throw Error('dropped');};
-    if(kind==='replaced')c.sim.after=()=>{c.sim.session.id++;};
-    if(kind==='revoked')c.sim.after=()=>{c.sim.session.memberIds.push('peer');};
+    if(kind==='replaced')c.sim.after=()=>{c.sim.session.id++;throw Error('dropped');};
+    if(kind==='revoked')c.sim.after=()=>{c.sim.session.memberIds=['peer'];throw Error('dropped');};
     const p=await c.send('undo',b.Action);assert.equal(c.posts.length,2);
-    assert.ok(!p.Buzz && !p.Undo);assert.equal(p.State,({redirect:'blocked',forbidden:'auth',lostUncheck:'item',replaced:'replaced',revoked:'solo'})[kind]);
+    assert.ok(!p.Buzz && !p.Undo && !p.Ref);
+    assert.equal(p.State,({redirect:'blocked',forbidden:'auth',ocsDenied:'auth',lostUncheck:'item',replaced:'replaced',revoked:'auth'})[kind]);
     const r=await c.send('sync');if(kind==='lostUncheck') assert.ok(p.Notice==='reconciled' && r.Action && r.Title==='Pears');
     else assert.equal(r.State,'setup');
     assert.equal(c.posts.length,2);assert.ok(c.posts.every(x=>x.url.startsWith(base+trip+'/items/85/')));
@@ -1868,9 +2402,9 @@ test('check requires both current action and issued scoped ref',async()=>{
   for(const [b,page] of [[c,await c.send('sync')]]) {
     const {rows}=aisle(page);const token=page.Action||page.Token;
     for(const Ref of [null,'','other:00000001',aisle(page).scope+':deadbeef']) {
-      b.watch('check',22,token,Ref);await flush();assert.equal(b.out.at(-1).State,'stale');
+      b.watch('check',page.Seq+1,token,Ref);await flush();assert.equal(b.out.at(-1).State,'stale');
     }
-    assert.equal(c.posts.length,0);b.watch('check',23,token,rows[0].ref);await flush();
+    assert.equal(c.posts.length,0);b.watch('check',page.Seq+2,token,rows[0].ref);await flush();
     assert.equal(b.out.at(-1).Ref,rows[0].ref);c.posts.length=0;
   }
 });
@@ -1919,18 +2453,25 @@ test('wire budget includes eight maximal UTF-8 rows, undo and fresh action',asyn
   t.diagnostic(`actual ${bytes(page)}; conservative ${upper} in / ${out} out`);
   const limits=fs.readFileSync('src/c/main.c','utf8').match(/app_message_open\((\d+), *(\d+)\)/);
   assert.ok(upper<=Number(limits[1]) && out<=Number(limits[2]));
-  assert.deepEqual(require('../package.json').pebble.messageKeys.slice(13),['Rows','Ref','Notice']);
+  assert.deepEqual(require('../package.json').pebble.messageKeys.slice(13),['Rows','Ref','Notice','Route','Shared']);
   const c2=await cartTrial();c2.sim.stores[0].name='é'.repeat(20);c2.sim.categories[0].name='G'.repeat(40);
   const full={...c2.sim.items[0],name:'é'.repeat(24),quantity:'Q'.repeat(40)};
   c2.sim.cart[0].items=Array.from({length:10},(_,i)=>({...full,id:501+i}));
   c2.sim.items=[full];await c2.send('check',(await c2.send('sync')).Action);
   const cart=await c2.send('review'),reply=await c2.send('return',cart.Action,aisle(cart).rows[6].ref);
   assert.equal(aisle(reply).rows.length,8);assert.ok(reply.Undo && reply.Buzz && reply.Action && reply.Ref);
-  const cartMax=bytes({...reply,Notice:'reconciled',Rows:reply.Rows.replace(/^[^\n]+/,scope+'\t7\t4294967295'),
-    Progress:'Cart 4294967295/4294967295',Ref:ref,Token:scope});
+  const cartMax=bytes({...reply,Route:'yes',Shared:'yes',Rows:reply.Rows.replace(/^[^\n]+/,scope+'\t7\t4294967295'),
+    Progress:'Cart 4294967295/4294967295',Ref:ref,Token:MAX_ACCESS_SECONDS});
   const returnMax=bytes({Op:'return',Seq:1,Token:scope,Ref:ref});
+  const enterMax=bytes({Op:'stores',Seq:1,Token:scope,Ref:ref});
+  const pickMax=bytes({Op:'switchStore',Seq:1,Token:'f'.repeat(32),Ref:'f'.repeat(32)});
+  const pickerMax=bytes({State:'stores',Seq:1,Token:MAX_ACCESS_SECONDS,Title:'T'.repeat(48),Store:'S'.repeat(40),
+    Progress:'4294967295/4294967295',Hint:'EDIT',Route:'current',Shared:'yes',Action:'f'.repeat(32),Ref:'f'.repeat(32)});
+  const confirmMax=bytes({State:'returnConfirm',Seq:1,Token:MAX_ACCESS_SECONDS,Title:'T'.repeat(48),Store:'S'.repeat(40),
+    Qty:'Q'.repeat(40),Hint:'EDIT',Shared:'yes',Action:'f'.repeat(32),Ref:ref});
+  const confirmOut=bytes({Op:'returnYes',Seq:1,Token:'f'.repeat(32),Ref:ref});
   t.diagnostic(`cart actual ${bytes(reply)}; conservative ${cartMax} in / ${returnMax} out`);
-  assert.ok(cartMax<=Number(limits[1]) && returnMax<=Number(limits[2]));
+  assert.ok(Math.max(cartMax,pickerMax,confirmMax)<=Number(limits[1]) && Math.max(returnMax,enterMax,pickMax,confirmOut)<=Number(limits[2]));
 });
 test('legacy EDIT cannot grant selected returns; new approval and copy cover cart returns',async()=>{
   const b=boot(!!process.env.BUNDLE);b.events.ready();
@@ -1965,29 +2506,27 @@ test('selected return is independent of Undo in EDIT; stale and cross-view refs 
   }
   assert.deepEqual(c.posts.map(x=>x.url),['85/check','61/uncheck','85/uncheck'].map(path=>base+trip+'/items/'+path+'?format=json'));
 });
-test('cart return requires current eligible membership, positive result and exact delta',async()=>{
-  for(const kind of ['foreign','other store','revoked','renamed','lost','missing','collateral','ok']) {
+test('selected return acknowledges only an eligible issued row and the positive POST result',async()=>{
+  for(const kind of ['foreign','other store','lost','missing','collateral','ok']) {
     const c=await cartTrial(),row=c.sim.cart[0].items[0];
     if(kind==='foreign')row.checkedBy='other';
     if(kind==='other store')c.sim.cart[0].storeId=9;
     await c.send('sync');const page=await c.send('review'),selected=aisle(page).selected;
-    if(kind==='revoked')c.sim.session.memberIds.push('other');
-    if(kind==='renamed')row.name='Other';
     if(kind==='lost')c.sim.after=()=>{throw Error('offline');};
-    if(kind==='missing')c.sim.ignore=true;
+    if(kind==='missing'){c.sim.ignore=true;c.sim.response={text:async()=>envelope({})};}
     if(kind==='collateral')c.sim.after=()=>{c.sim.items[1].quantity='changed';};
     c.trace.length=0;const r=await c.send('return',page.Action,selected.ref);
-    const expected={foreign:'stale','other store':'stale',revoked:'solo',renamed:'cart',ok:'empty',lost:'empty',collateral:'empty'}[kind]||'unknown';
+    const expected={foreign:'stale','other store':'stale',ok:'empty',lost:'empty',collateral:'empty',missing:'cart'}[kind];
     assert.equal(r.State,expected,kind);assert.equal(selected.blocked,expected==='stale');
-    assert.equal(c.posts.length,expected==='empty'||expected==='unknown'?1:0);
-    if(kind==='ok'){assert.equal(r.Ref,selected.ref);assert.equal(r.Buzz,1);assert.equal(c.trace.length,13);}
-    else if(expected==='empty')assert.ok(r.Notice==='reconciled' && !r.Buzz && !r.Undo && !r.Ref);
-    else if(kind==='renamed')assert.ok(r.Notice==='unsent' && !r.Buzz && !r.Ref && r.Action!==page.Action);
+    assert.equal(c.posts.length,Number(expected!=='stale'));
+    if(kind==='ok'||kind==='collateral'){assert.equal(r.Ref,selected.ref);assert.equal(r.Buzz,1);assert.equal(c.trace.length,1);}
+    else if(expected!=='stale')assert.ok(r.Notice==='reconciled' && !r.Buzz && !r.Undo && !r.Ref);
     else assert.ok(!r.Buzz && !r.Ref && !r.Action);
     const count=c.posts.length;await c.send('return',page.Action,selected.ref);assert.equal(c.posts.length,count);
+    if(kind==='collateral')assert.equal((await c.send('sync')).Notice,'changed');
   }
 });
-test('cart returns reject conflicting assignments, ambiguous IDs and concurrent reordered rows',async()=>{
+test('cart returns reject conflicting assignments and ambiguous IDs; refresh invalidates prior eligibility',async()=>{
   for(const kind of ['assignment','ambiguous','changed order','other owner','changed store','duplicate']) {
     const c=await cartTrial(),row=c.sim.cart[0].items[0];
     if(kind==='assignment')row.storeIds=[9];
@@ -1997,10 +2536,13 @@ test('cart returns reject conflicting assignments, ambiguous IDs and concurrent 
     if(kind==='changed order')c.sim.items.reverse();
     if(kind==='other owner')c.sim.session.userId='peer';
     if(kind==='changed store'){c.sim.session.stores[0].storeId=9;c.sim.session.activeStoreId=9;}
-    const answer=await c.send('return',p.Action,pick.ref);
-    assert.equal(c.posts.length,0,kind);assert.ok(!answer.Buzz && !answer.Undo && !answer.Ref,kind);
-    if(kind==='changed order') assert.ok(answer.Notice==='unsent' && answer.Action && answer.Action!==p.Action);
-    else assert.ok(!answer.Action,kind);
     if(kind==='assignment' || kind==='ambiguous')assert.ok(pick.blocked,kind);
+    else {
+      const refreshed=await c.send('sync',undefined,pick.ref);
+      if(kind==='changed order')assert.ok(!refreshed.Notice && refreshed.Action && refreshed.Action!==p.Action);
+      else assert.ok(!refreshed.Action,kind);
+    }
+    const answer=await c.send('return',p.Action,pick.ref);
+    assert.equal(c.posts.length,0,kind);assert.ok(!answer.Action && !answer.Buzz && !answer.Undo && !answer.Ref,kind);
   }
 });

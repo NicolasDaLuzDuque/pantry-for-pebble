@@ -13,7 +13,7 @@ static struct {
   const char *request;
   uint32_t seq;
   char state[16];
-  bool menu, asking, read_request, edit, exit;
+  bool menu, asking, read_request, edit, exit, route, direct, pick, shared, shared_offer;
   char permission[33];
   int line;
   bool collected;
@@ -23,6 +23,7 @@ static char confirmation[58];
 static void dismiss(void) { confirmation[0] = 0; }
 static void invalidate(void) {
   ui.asking=false;
+  ui.route=ui.direct=ui.pick=ui.shared=ui.shared_offer=false;
   ui.permission[0]=0;
   ui.undo[0] = ui.token[0] = ui.label[0] = 0;
   ui.armed = ui.collected = false;
@@ -92,19 +93,24 @@ static bool details(const char *token, const char *name, bool buzz) {
   snprintf(confirmation,sizeof confirmation,"Got %s",name);
   return true;
 }
-static bool eligible(void) { return ui.edit && ui.token[0] && ui.undo[0]; }
+static bool eligible(void) { return ui.edit && !ui.shared_offer && ui.token[0] && ui.undo[0]; }
+static bool menu_lead(void) { return ui.offer[0] || eligible() || ui.permission[0]; }
+static bool menu_route(void) { return ui.route && ui.token[0] && !ui.offer[0]; }
 static int menu_rows(void) {
-  if (ui.offer[0] || eligible() || ui.permission[0]) return 5;
-  return snapshot() ? 4 : 3;
+  return (snapshot() ? 4 : 3) + menu_lead() + menu_route();
+}
+// Match the normal action positions with optional rows inserted before
+// Cart review (Undo/Update) and after it (Switch store).
+static int menu_action(int i) {
+  if (!snapshot()) return i+1;
+  i-=menu_lead();
+  if (menu_route() && i>=1) return i==1 ? 4 : i-1;
+  return i;
 }
 static const char *row(int i) {
-  if (menu_rows()==5) {
-    if (!i && ui.permission[0]) return "Update sign-in";
-    if (!i) return ui.offer[0] ? ui.offer : ui.undo;
-    i--;
-  }
-  static const char *labels[] = { "", "Refresh", "Disconnect", "Exit" };
-  if (!snapshot()) i++;
+  i=menu_action(i);
+  if (i<0) return ui.permission[0] ? "Update sign-in" : ui.offer[0] ? ui.offer : ui.undo;
+  static const char *labels[] = { "", "Refresh", "Disconnect", "Exit", "Switch store" };
   if (i) return labels[i];
   return cart() ? "Shopping list" : "Cart review";
 }
@@ -133,12 +139,14 @@ static void press(const char *k) {
   if (!strcmp(k,"back")) { toggle_menu(); return; }
   if (!strcmp(k,"select")) {
     ui.debounce = true;
-    int action = ui.line + 4-menu_rows();
+    int action = menu_action(ui.line);
     if (ui.menu && action<0 && ui.permission[0]) { ui.menu=false; ui.asking=true; return; }
     if (!ui.menu) begin(ui.edit && ui.token[0] ?
-      (is("item") ? "check" : is("cart") ? "return" : "sync") : "sync");
+      (is("item") ? "check" : is("cart") ? (ui.shared ? "returnPick" : "return") :
+       ui.direct ? "switchNext" : ui.pick ? "stores" : "sync") : "sync");
     else if (action < 0) begin("undo");
     else if (action == 1) sync_now();
+    else if (action == 4) begin("stores");
     else if (!action) begin(cart() ? "list" : "review");
     else { ui.exit = action == 3; begin("disconnect"); }
     return;
@@ -148,7 +156,8 @@ static void press(const char *k) {
   else if (is("item") || is("cart")) begin(down ? "next" : "prev");
 }
 static bool writing(void) {
-  return ui.edit && ui.request && (!strcmp(ui.request,"check") || !strcmp(ui.request,"undo") || !strcmp(ui.request,"return"));
+  return ui.edit && ui.request && (!strcmp(ui.request,"check") || !strcmp(ui.request,"undo") ||
+    !strcmp(ui.request,"return") || !strcmp(ui.request,"returnYes"));
 }
 static const char *pending_name(const char *title) {
   if (!writing()) return NULL;

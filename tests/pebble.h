@@ -65,7 +65,7 @@ static void advance(unsigned dt){
 enum { APP_MSG_OK,DICT_OK=0,TUPLE_CSTRING=1,TUPLE_UINT,TUPLE_INT,
  MESSAGE_KEY_Op,MESSAGE_KEY_Seq,MESSAGE_KEY_Token,MESSAGE_KEY_State,MESSAGE_KEY_Store,MESSAGE_KEY_Group,
  MESSAGE_KEY_Title,MESSAGE_KEY_Qty,MESSAGE_KEY_Progress,MESSAGE_KEY_Hint,MESSAGE_KEY_Buzz,MESSAGE_KEY_Undo,
- MESSAGE_KEY_Action,MESSAGE_KEY_Rows,MESSAGE_KEY_Ref,MESSAGE_KEY_Notice,KEYS };
+ MESSAGE_KEY_Action,MESSAGE_KEY_Rows,MESSAGE_KEY_Ref,MESSAGE_KEY_Notice,MESSAGE_KEY_Route,MESSAGE_KEY_Shared,KEYS };
 typedef union {uint8_t uint8;uint16_t uint16;uint32_t uint32;} Value;
 typedef struct {int type,length;const Value *value;} Tuple;
 typedef struct {Tuple v[KEYS];Value numbers[KEYS];int cursor;} DictionaryIterator;
