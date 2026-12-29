@@ -20,11 +20,15 @@ When updating, use the same installation method if possible. Accepting **Replace
 ## Connect
 
 1. Start or join a trip in Nextcloud Pantry on your phone. Open Pantry on the watch, then open its settings in the Pebble app.
-2. Enter the full HTTPS installation address, including any path prefix, with no trailing slash; for example, `https://cloud.example.org/nextcloud`. Tap **Check address**. The address must use a lowercase DNS hostname; IP literals, explicit ports, escaped paths, query strings and fragments are not accepted. The two-minute setup window starts at this tap.
+2. Enter the full HTTPS installation address, including any path prefix, with no trailing slash; for example, `https://cloud.example.org/nextcloud`. Tap **Check address** to start the two-minute setup window. If the app rejects your address, check the [address requirements](#address-requirements).
 3. Check the full address on the phone and compare the eight-character code on both devices. The watch must show **Cart access** and **Add, return and undo**. If the details match and you agree, press **Select** on the watch, then tap **I approved on my watch** on the phone. Otherwise cancel and start again.
-4. Enter the limited account's username and dedicated app password, then tap **Sign in and save**. This authorizes shopping actions on current and future eligible trips and saves the login; it is not just permission to view. The app verifies the account and open trip and reads back the saved record. A shared trip requires an additional choice on the watch. Wait for **Select to add** before shopping.
+4. Enter the limited account's username and dedicated app password, then tap **Sign in and save**. This saves the login and allows cart changes and store switching on current and future eligible trips. A shared trip requires an additional choice on the watch. If items remain at this store, wait for **Select to add** before picking one.
 
-Opening settings or approving alone does not change the trip. A failed setup is not saved later; if there is no live trip, open or join one and retry. A saved login is checked against the account and trip each time you open the app. See [troubleshooting](troubleshooting.md) if a result is uncertain.
+Opening settings or approving alone does not change the trip. If the app reports **No live trip**, open or join one and retry. If confirmation is missing, use **Check session** before trying again. The phone may have saved the login even if the connection expired or the reply never arrived. See [troubleshooting](troubleshooting.md).
+
+## Address requirements
+
+Use a lowercase DNS name with at least one dot. The app rejects IP addresses, names ending in `.local`, `.internal`, `.localhost` or `.home.arpa`, explicit ports, embedded credentials, query strings and fragments. Each path segment must contain 1–64 letters (`A–Z` or `a–z`), digits, underscores or hyphens. The complete address can be at most 384 characters long.
 
 ## Disconnect or remove access
 

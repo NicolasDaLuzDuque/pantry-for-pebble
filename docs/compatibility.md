@@ -6,6 +6,8 @@ The app targets **Emery / Pebble Time 2** and the official Pebble app on Android
 
 Pantry 0.38.0 could immediately change checklist items and, depending on the item, inventory or trash when shopping. Starting with 0.39.0, add and return affect the live trip log, with checklist and stock effects deferred until trip finish, including automatic close. The watch does not finish trips. Store switching was checked against Pantry 0.41.0–0.41.2; older servers may refuse a watch switch.
 
+For shared trips across multiple stores, use Pantry **0.41.2** or a compatible version. The minimum version for basic shopping does not guarantee shared store switching.
+
 ## What was checked
 
 The upstream API contract was checked against Pantry 0.39.0, 0.40.0, 0.41.0 and 0.41.2 source; shared membership was checked against 0.41.2 source. A shared multi-store watch test showed both shoppers seeing cart additions and exercised store selection and the Store clear shortcut. The maintainer's earlier Android check is evidence for normal use on that setup, not a platform-wide security signoff.

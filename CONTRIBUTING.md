@@ -19,7 +19,7 @@ Contribute original code under [GPL-3.0-only](LICENSE). Discuss third-party depe
 
 The default branch is where users find the current source and documentation. A release branch is temporary, not a substitute for updating `main`.
 
-1. Merge the release changes into `main` first, including the package version and any changes to setup, permissions or compatibility. Review the resulting tree. Build and test that exact commit and record the PBW checksum.
+1. Update the version in `package.json` and the expected `versionLabel` and error message in `tests/package.py` together. Merge the release changes into `main` first, including any changes to setup, permissions or compatibility. Review the resulting tree. Build and test that exact commit and record the PBW checksum.
 2. Tag the tested commit as `v` followed by the version in `package.json`. Push `main` and the new tag, then fetch both from GitHub and check that the tag is part of `main` before publishing. For example, in a clean checkout with `origin` pointing to the project:
 
    ```sh

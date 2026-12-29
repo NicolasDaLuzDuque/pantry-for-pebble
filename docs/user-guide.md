@@ -14,7 +14,11 @@ Press **Back** for the menu. Choose **Cart review**, highlight an eligible item 
 
 ## Undo
 
-After a confirmed watch addition, use **Back → Undo [name]** or long-press Select to undo your last eligible watch addition. Undo does not reverse someone else's addition or a return. During pending additions, the named menu option can cancel an unsent pick or request Undo after a sent pick is confirmed; wait if the row says **Wait**. Long Select is a shortcut for confirmed Undo only after the queue drains. If a change or Undo is uncertain, check the phone before choosing again; see [troubleshooting](troubleshooting.md).
+Use **Back → Undo [name]** for your last eligible watch addition. You can also hold **Select** once all additions are confirmed. Undo does not reverse a return.
+
+On a shared trip, check with the other shopper if you've both handled the same item. If they put it back and add it again, Pantry may not distinguish their addition from yours. Undo could remove their pick.
+
+While additions are pending, the named menu option can cancel an unsent pick or request Undo after a sent pick is confirmed. If the row says **Wait**, let the watch finish. If the result is uncertain, check the phone before choosing again; see [troubleshooting](troubleshooting.md).
 
 ## Shared trips
 

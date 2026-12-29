@@ -15,7 +15,7 @@ node --test tests/*.test.js
 
 ## Package and bundle
 
-After building, run:
+For a new release, check that the expected `versionLabel` in `tests/package.py` matches the intended package version before building. The emulator smoke check uses this assertion too. After building, run:
 
 ```sh
 python3 tests/package.py
