@@ -24,6 +24,8 @@ While additions are pending, the named menu option can cancel an unsent pick or 
 
 Join or start the trip in Pantry on the phone. When **Shared trip** appears, read the warning and press **Up: allow shared**, or **Back: cancel**. This approval is for this trip and connection, not a saved preference; neither choice changes Pantry. The cart and active store are shared, so other shoppers see your changes and a store switch affects everyone.
 
+![Shared shopping list with a tomato selected](screenshots/list.png) ![The tomato in the shared cart](screenshots/cart.png) ![Confirming whether to return the tomato to the shared list](screenshots/return.png)
+
 To return an item, open **Back → Cart review**, select an item from the current store, and check its name, quantity and store on **Return to shared list?** Press **Select** again to confirm, or **Back** to cancel. You can return another shopper's item, but not one from a different store.
 
 If someone switches stores as you add an item, it can end up in the wrong store's cart. Agree on when to switch, avoid changing the same item at the same time and use **Back → Refresh** when in doubt.
@@ -33,6 +35,8 @@ If someone switches stores as you add an item, it can end up in the wrong store'
 On an eligible multi-store route, choose **Back → Switch store**, browse with Up/Down, then press Select on the named destination. Back cancels. Selecting the current store does nothing. The watch reloads the list and cart after a switch; it never advances or finishes a trip automatically. Switching is unavailable on combined, one-store, storeless or read-only trips and while edits are pending or unresolved.
 
 On **Store clear**, wait for the shortcut hint. With exactly two planned stops, short Select switches to the named other store; with three or more it opens the picker, where a separate Select chooses the stop. **All collected** has no shortcut, but the Back menu can still offer the picker. Long Select remains reserved for Undo.
+
+![Market is clear and the watch offers to switch to Bakery](screenshots/clear.png) ![Store picker with Bakery highlighted for everyone on the trip](screenshots/stores.png)
 
 ## Refresh and access
 
