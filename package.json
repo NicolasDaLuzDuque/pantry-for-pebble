@@ -1,6 +1,6 @@
 {
   "name": "pantry-for-pebble",
-  "version": "0.7.2",
+  "version": "0.10.0",
   "license": "GPL-3.0-only",
   "private": true,
   "author": "Pantry for Pebble contributors",
@@ -35,10 +35,20 @@
       "Action",
       "Rows",
       "Ref",
-      "Notice"
+      "Notice",
+      "Route",
+      "Shared"
     ],
     "resources": {
-      "media": []
+      "media": [
+        {
+          "type": "bitmap",
+          "name": "MENU_ICON",
+          "file": "images/menu-icon.png",
+          "spaceOptimization": "storage",
+          "menuIcon": true
+        }
+      ]
     },
     "manifestVersion": 2,
     "configPage": "settings.html",

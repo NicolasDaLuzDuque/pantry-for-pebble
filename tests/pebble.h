@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <time.h>
 #include <string.h>
 typedef int Window,Layer,GContext,GColor,AppMessageResult;
 typedef void *ClickRecognizerRef;
@@ -12,6 +13,7 @@ typedef struct { int x,y,w,h; } GRect;
 enum { GColorBlack,GColorWhite,GColorGreen,GColorYellow,GColorCyan,GColorDarkGreen,GColorRed,GColorDarkGray,
  GCornerNone,GTextOverflowModeTrailingEllipsis,GTextAlignmentCenter,GTextAlignmentLeft,GTextAlignmentRight,
  BUTTON_ID_SELECT,BUTTON_ID_UP,BUTTON_ID_DOWN,BUTTON_ID_BACK };
+#define FONT_KEY_GOTHIC_14_BOLD "14"
 #define FONT_KEY_GOTHIC_18_BOLD "18"
 #define FONT_KEY_GOTHIC_24_BOLD "24"
 #define FONT_KEY_GOTHIC_28_BOLD "28"
@@ -20,7 +22,7 @@ enum { GColorBlack,GColorWhite,GColorGreen,GColorYellow,GColorCyan,GColorDarkGre
 typedef struct { int w,h; } GSize;
 static GSize graphics_text_layout_get_content_size(const char *text,const char *font,GRect box,int overflow,int align){
   int width=0;
-  for(;*text;text++) if((*text & 0xc0)!=0x80) width+=atoi(font)==24?10:8;
+  for(;*text;text++) if((*text & 0xc0)!=0x80) width+=atoi(font)==24?10:atoi(font)==14?6:8;
   return (GSize){width,atoi(font)};
 }
 static struct { char text[100]; int color,bg,align; const char *font; GRect rect; } labels[32];
@@ -28,15 +30,24 @@ static int ink,paper[228],nlabels,buzzes;
 static void graphics_context_set_text_color(GContext *c,int color){ink=color;}
 static void graphics_draw_text(GContext *c,const char *s,const char *font,GRect rect,int overflow,int align,void *attr){
   int i=nlabels++;snprintf(labels[i].text,100,"%s",s);labels[i].color=ink;
-  labels[i].bg=paper[rect.y];labels[i].rect=rect;
+  // Pebble clips text to the screen; keep the original bounds for motion tests.
+  labels[i].bg=rect.y>=228 ? GColorBlack : paper[rect.y<0 ? 0 : rect.y];labels[i].rect=rect;
   labels[i].align=align;labels[i].font=font;
 }
 static int fill;
 static void graphics_context_set_fill_color(GContext *c,int color){fill=color;}
-static void graphics_fill_rect(GContext *c,GRect r,int radius,int corners){for(int i=r.y;i<r.y+r.h;i++)paper[i]=fill;}
+static void graphics_fill_rect(GContext *c,GRect r,int radius,int corners){
+  // Only full-width bands determine the background under a text box.
+  if(r.x==0 && r.w==200) for(int i=r.y;i<r.y+r.h;i++)paper[i]=fill;
+}
 static void vibes_short_pulse(void){buzzes++;}
 typedef struct {unsigned due;void (*fn)(void*);void *ctx;} AppTimer;
 static unsigned clock_ms;static AppTimer timers[16];
+static inline uint16_t time_ms(time_t *sec,uint16_t *ms){
+  if(sec)*sec=1700000000+clock_ms/1000;
+  if(ms)*ms=clock_ms%1000;
+  return clock_ms%1000;
+}
 static AppTimer *app_timer_register(unsigned delay,void (*fn)(void*),void *ctx){
   for(int i=0;i<16;i++)if(!timers[i].fn){timers[i]=(AppTimer){clock_ms+delay,fn,ctx};return timers+i;}
   abort();
@@ -54,7 +65,7 @@ static void advance(unsigned dt){
 enum { APP_MSG_OK,DICT_OK=0,TUPLE_CSTRING=1,TUPLE_UINT,TUPLE_INT,
  MESSAGE_KEY_Op,MESSAGE_KEY_Seq,MESSAGE_KEY_Token,MESSAGE_KEY_State,MESSAGE_KEY_Store,MESSAGE_KEY_Group,
  MESSAGE_KEY_Title,MESSAGE_KEY_Qty,MESSAGE_KEY_Progress,MESSAGE_KEY_Hint,MESSAGE_KEY_Buzz,MESSAGE_KEY_Undo,
- MESSAGE_KEY_Action,MESSAGE_KEY_Rows,MESSAGE_KEY_Ref,MESSAGE_KEY_Notice,KEYS };
+ MESSAGE_KEY_Action,MESSAGE_KEY_Rows,MESSAGE_KEY_Ref,MESSAGE_KEY_Notice,MESSAGE_KEY_Route,MESSAGE_KEY_Shared,KEYS };
 typedef union {uint8_t uint8;uint16_t uint16;uint32_t uint32;} Value;
 typedef struct {int type,length;const Value *value;} Tuple;
 typedef struct {Tuple v[KEYS];Value numbers[KEYS];int cursor;} DictionaryIterator;

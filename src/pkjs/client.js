@@ -5,9 +5,8 @@ var api = '/ocs/v2.php/apps/pantry/api';
 var current = api + '/shopping/sessions/current';
 var identity = '/ocs/v2.php/cloud/user';
 module.exports = function client(port,policy,nextScope) {
-  // Scoped aliases, never server IDs or write capabilities. A view may move
-  // or rotate its action without changing the aliases of surviving rows.
-  var scopeKey, prefix, aliases, serial;
+  // Scoped aliases, never server IDs or write capabilities.
+  var scopeKey, activeStore, members, prefix, aliases, serial;
   function reference(id) {
     if (!aliases[id]) {
       if (++serial > 0xffffffff) throw {state:'invalid'};
@@ -15,7 +14,7 @@ module.exports = function client(port,policy,nextScope) {
     }
     return aliases[id];
   }
-  var view, expectedScope, uid, busy, closed, labels, resume, invalid, epoch=0;
+  var view, expectedScope, uid, busy, closed, snapshot, resume, epoch=0;
   function cursor(anchor) {
     if (!view) return resume;
     var selected = view.selection(), row = anchor && view.target(anchor);
@@ -24,36 +23,48 @@ module.exports = function client(port,policy,nextScope) {
     return selected;
   }
   function interrupt(anchor) {
-    // Only an unfinished pair can have an invalid result still to report.
-    var pendingInvalid = busy && invalid;
     epoch++;
     resume = cursor(anchor);
     busy = false;
-    labels = view = null;
-    return pendingInvalid;
+    snapshot = view = null;
   }
   function close() {
-    busy = false;
     closed = true;
-    uid = expectedScope = labels = view = null;
+    uid = expectedScope = null;
+    interrupt();
+    resume = null;
     port.close();
   }
-  function run(op,reply,selection,editing,anchor) {
+  function render(parts,selection) {
+    view = model.view(parts[1],parts[2],parts[3],parts[4],parts[5],selection,prefix,reference,
+      policy && policy.sharedCart && policy.sharedCart());
+    if (policy) policy.capture(parts[1],parts[4],parts[5],parts[2],parts[3]);
+    return view.card();
+  }
+  // Apply only an acknowledged change to the validated read model.
+  function project(selection,move) {
+    try {
+      if (move) move(snapshot[4],snapshot[5]);
+      return render(snapshot,selection);
+    } catch (e) {
+      interrupt();
+      return {State:e.state || 'invalid'};
+    }
+  }
+  function run(op,reply,selection,anchor) {
     if (busy) return reply({State:'busy'});
     if (closed) return reply({State:op === 'sync' ? 'setup' : 'stale'});
     if (op !== 'sync') {
-      if (!view || ['review','list','prev','next'].indexOf(op) < 0) return reply({State:'stale'});
+      if (!view || ['review','list','prev','next','stay'].indexOf(op) < 0) return reply({State:'stale'});
       try { return reply(view.card(op,anchor)); } catch (ignore) { return fail('invalid'); }
     }
     busy = true;
-    invalid = false;
     var turn = epoch, previous = selection || cursor(anchor);
     resume = previous;
-    view = null;
-    if (!editing) labels = null;
-    var paths = [identity,current], parts = [], scope;
+    snapshot = view = null;
+    var paths = [identity,current], parts = [], scope, observedMembers;
     function fail(state) {
-      view = null;
+      snapshot = view = null;
       busy = false;
       if (state === 'auth') close();
       if (state === 'closed' || state === 'replaced' || state === 'auth') expectedScope = null;
@@ -62,87 +73,63 @@ module.exports = function client(port,policy,nextScope) {
     function checkScope(session) {
       if (session === null && (scope || expectedScope)) throw {state:'closed'};
       var observed = model.scope(session,uid);
-      if (policy) policy.observe(session,uid,observed);
+      var peers = policy && policy.observe(session,uid,observed);
       if ((scope && observed !== scope) || (expectedScope && observed !== expectedScope)) throw {state:'replaced'};
+      if (scope && session.activeStoreId !== parts[1].activeStoreId) {
+        scopeKey = undefined;
+        resume = {};
+        if (policy && policy.storeRace) policy.storeRace();
+        throw {state:'stale'};
+      }
+      if (scope && observedMembers !== peers) {
+        scopeKey = undefined;
+        if (policy && policy.storeRace) policy.storeRace();
+        throw {state:'stale'};
+      }
       scope = observed;
-    }
-    function advance() {
-      var page;
-      try {
-        if (parts.length === 2) {
-          var session = parts[1];
-          if (!editing) checkScope(session);
-          if (editing) {
-            if (!labels || labels.scope !== scope) return fail('replaced');
-            parts.push(labels.stores,labels.categories);
-          }
-          var house = api + '/houses/' + session.houseId;
-          var trip = house + '/shopping/sessions/' + session.id;
-          paths.push(house+'/stores',house+'/categories',trip+'/items',trip+'/review',current,identity);
-        }
-        if (parts.length === paths.length) {
-          if (!editing) checkScope(parts[6]);
-          expectedScope = scope;
-          if (nextScope && scopeKey !== scope) {
-            prefix = nextScope(); scopeKey = scope; aliases = {}; serial = 0;
-          }
-          view = model.view(parts[1],parts[2],parts[3],parts[4],parts[5],previous,prefix,reference);
-          if (policy) policy.capture(parts[1],parts[4],parts[5],parts[2],parts[3]);
-          page = view.card();
-          // Nothing that authorizes a change comes from the label cache.
-          if (policy && !editing) labels = {scope:scope,stores:parts[2],categories:parts[3]};
-        }
-      } catch (e) { return fail(e.state); }
-      if (!page) return next();
-      if (port.overdue && port.overdue()) return;
-      busy = false;
-      reply(page);
+      observedMembers = peers;
     }
     function next() {
-      // Index by request, never by arrival. A full sync remains serial;
-      // only edit rechecks pair identity/current, items/review, current/identity.
-      var start = parts.length, waiting = editing ? 2 : 1, failure, settled = false;
-      function read(index) {
-        port.get(paths[index],function(error,data) {
-          if (closed || settled || turn !== epoch) return;
-          if (!error && paths[index] === identity) {
-            if (!data || typeof data.id !== 'string' || !data.id.trim() || (uid && data.id !== uid)) error = 'auth';
-            else uid = data.id;
+      var path = paths[parts.length];
+      port.get(path,function(error,data) {
+        if (closed || turn !== epoch) return;
+        if (error) return fail(error);
+        var page;
+        try {
+          if (path === identity) {
+            if (!data || typeof data.id !== 'string' || !data.id.trim() || (uid && data.id !== uid)) return fail('auth');
+            uid = data.id;
+          } else if (path === current) checkScope(data);
+          parts.push(data);
+          if (parts.length === 2) {
+            var house = api + '/houses/' + data.houseId;
+            var trip = house + '/shopping/sessions/' + data.id;
+            paths.push(house+'/stores',house+'/categories',trip+'/items',trip+'/review',current,identity);
           }
-          // EDIT already has the pinned canonical id. Check each current
-          // response even if its concurrent identity lookup fails offline.
-          if (!error && editing && paths[index] === current) {
-            try { checkScope(data); } catch (e) { error = e.state || 'invalid'; }
+          if (parts.length === paths.length) {
+            expectedScope = scope;
+            var store = parts[1].activeStoreId;
+            if (scopeKey !== scope || activeStore !== store) {
+              if (scopeKey !== undefined) resume = previous = null;
+              if (nextScope) prefix = nextScope();
+              scopeKey = scope; activeStore = store; members = observedMembers; aliases = {}; serial = 0;
+            } else if (members !== observedMembers) {
+              if (nextScope) prefix = nextScope();
+              members = observedMembers; aliases = {}; serial = 0;
+            }
+            page = render(parts,previous);
+            snapshot = parts;
           }
-          // A valid envelope isn't necessarily a valid row set. Record an
-          // invalid half immediately, but still let its peer report denial.
-          if (!error && editing && (index === 4 || index === 5)) {
-            try { model.checkPart(parts[1],data,index === 5); }
-            catch (ignore) { error = 'invalid'; }
-          }
-          if (['auth','expired','blocked','solo','closed','replaced'].indexOf(error) >= 0) {
-            settled = true;
-            return fail(error);
-          }
-          // A transient error must not mask a denial from its sibling.
-          if (error === 'invalid') invalid = true;
-          if (error && failure !== 'invalid') failure = error;
-          parts[index] = data;
-          if (--waiting) return;
-          settled = true;
-          if (failure) return fail(failure);
-          advance();
-        });
-      }
-      read(start);
-      if (!editing || closed || settled || turn !== epoch) return;
-      if (failure) return fail(failure); // First GET failed synchronously.
-      read(start+1);
+        } catch (e) { return fail(e.state); }
+        if (!page) return next();
+        if (port.overdue && port.overdue()) return;
+        busy = false;
+        reply(page);
+      });
     }
-
     next();
   }
-  function recheck(reply,selection) { run('sync',reply,selection,true); }
-  return {run:run,recheck:recheck,close:close,interrupt:interrupt,ref:function(id){return prefix+':'+reference(id);},
-    target:function(ref) { return view && view.target(ref); },selection:function() { return view && view.selection(); }};
+  return {run:run,project:project,close:close,interrupt:interrupt,selection:cursor,
+    rotate:function() { scopeKey = undefined; },
+    target:function(ref) { return view && view.target(ref); }};
 };

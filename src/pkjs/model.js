@@ -8,10 +8,15 @@ function text(s) { return typeof s === 'string' && /\S/.test(s); }
 function rows(a) { validate(Array.isArray(a)); return a; }
 function checkSession(s, account) {
   if (s === null) stop('none');
-  validate(id(s.houseId) && id(s.id) && typeof s.live === 'boolean');
+  validate(s && id(s.houseId) && id(s.id) && typeof s.live === 'boolean');
   if (!s.live || s.closedAt !== null) stop('closed');
   validate(typeof s.allStores === 'boolean' && rows(s.listIds).length && s.listIds.every(id));
-  var stores = rows(s.stores).map(function(x) { validate(id(x.storeId)); return x.storeId; });
+  var seen = {};
+  var stores = rows(s.stores).map(function(x) {
+    validate(x && id(x.storeId) && !seen[x.storeId]);
+    seen[x.storeId] = true;
+    return x.storeId;
+  });
   validate(s.allStores || !stores.length ? s.activeStoreId === null : stores.indexOf(s.activeStoreId) >= 0);
   if (!text(account) || rows(s.memberIds).indexOf(account) < 0) stop('auth');
   return s;
@@ -46,20 +51,29 @@ function indexOfId(items, key) {
 
 // Review has no reliable per-item author. A contradictory checker or an
 // explicit assignment excluding this store cannot be treated as eligible.
-function canReturn(session,item,bucket) {
+function canReturn(session,item,bucket,shared) {
   if (bucket !== session.activeStoreId) return false;
+  if (shared) return true;
   if (item.checkedBy != null && item.checkedBy !== session.userId) return false;
-  return bucket === null || !item.storeIds.length || item.storeIds.indexOf(bucket) >= 0;
+  return assignedHere(item,bucket);
 }
 exports.canReturn = canReturn;
+function assignedHere(item,store) { return store === null || !item.storeIds.length || item.storeIds.indexOf(store) >= 0; }
+exports.assignedHere = assignedHere;
+exports.route = function(s) { return s && !s.allStores && s.stores.length > 1; };
+exports.storeLabel = function(stores,id,limit) { return clip(label(stores,id,'Store #'+id),limit); };
 exports.scope = function(s, uid) {
   checkSession(s,uid);
-  return JSON.stringify([uid,s.id,s.houseId,s.activeStoreId,s.allStores,s.listIds,s.stores.map(function(x){return x.storeId;})]);
+  return JSON.stringify([uid,s.userId,s.id,s.houseId,s.allStores,s.listIds,s.stores.map(function(x){return x.storeId;})]);
 };
-// Validate a single response without assuming its sibling was delivered.
+exports.members = function(s) {
+  validate(text(s.userId) && s.memberIds.indexOf(s.userId) >= 0 && s.memberIds.every(function(member,i){
+    return text(member) && s.memberIds.indexOf(member) === i;
+  }));
+  return JSON.stringify(s.memberIds.slice().sort());
+};
 // Complete views share a seen set across both halves, including all buckets.
 function checkPart(s,data,reviewing,seen) {
-  seen = seen || {};
   function checkItem(item) {
     validate(item && id(item.id) && !seen[item.id] && s.listIds.indexOf(item.listId) >= 0 && text(item.name) &&
       (item.quantity === null || typeof item.quantity === 'string') &&
@@ -73,8 +87,7 @@ function checkPart(s,data,reviewing,seen) {
     rows(bucket.items).forEach(checkItem);
   });
 }
-exports.checkPart = checkPart;
-exports.view = function(s, stores, categories, items, review, previous, prefix, reference) {
+exports.view = function(s, stores, categories, items, review, previous, prefix, reference, shared) {
   var done = 0, seen = {}, cart = [], location = {};
   function storeName(key) {
     if (key === null) return s.allStores ? 'Combined' : 'Any store';
@@ -100,7 +113,7 @@ exports.view = function(s, stores, categories, items, review, previous, prefix, 
     return {item:a && a.id, cart:b && b.id, reviewing:reviewing};
   }
   function card(op,anchor) {
-    if (anchor !== undefined && (op === 'next' || op === 'prev')) {
+    if (anchor !== undefined && (op === 'next' || op === 'prev' || op === 'stay')) {
       var origin = target(anchor);
       if (!origin) return {State:'stale'};
       positions[reviewing?1:0] = indexOfId(reviewing?cart:items,origin.id);
@@ -136,10 +149,12 @@ exports.view = function(s, stores, categories, items, review, previous, prefix, 
       var lines = [[scope, (pos-start+list.length)%list.length, list.length].join('\t')];
       for (var i=0;i<Math.min(8,list.length);i++) {
         var j = (start+i)%list.length, row = list[j];
-        var join = i && j && row.categoryId === list[j-1].categoryId;
+        var join = i && j && row.categoryId === list[j-1].categoryId &&
+          (!reviewing || !exports.route(s) || location[row.id] === location[list[j-1].id]);
         var alias = reference(row.id), title = clip(row.name,48);
-        var blocked = reviewing && !canReturn(s,row,location[row.id]);
-        issued.push({ref:scope+':'+alias,id:row.id,title:title,cart:!!reviewing,blocked:blocked,next:list[(j+1)%list.length].id,
+        var blocked = reviewing && !canReturn(s,row,location[row.id],shared);
+        issued.push({ref:scope+':'+alias,id:row.id,title:title,cart:!!reviewing,blocked:blocked,
+          qty:clip(row.quantity,40),store:reviewing && clip(storeName(location[row.id]),40),next:list[(j+1)%list.length].id,
           first:list[(start+(i===0?1:0))%list.length].id});
         var tag = join?'c':'b';
         var fields = [(blocked ? tag.toUpperCase() : tag)+alias,clip(label(categories,row.categoryId,'Other'),40),
