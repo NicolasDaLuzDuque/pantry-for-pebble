@@ -1,6 +1,6 @@
 {
   "name": "pantry-for-pebble",
-  "version": "0.10.0",
+  "version": "0.11.0",
   "license": "GPL-3.0-only",
   "private": true,
   "author": "Pantry for Pebble contributors",
@@ -37,7 +37,10 @@
       "Ref",
       "Notice",
       "Route",
-      "Shared"
+      "Shared",
+      "DetailPage",
+      "Article",
+      "Launch"
     ],
     "resources": {
       "media": [

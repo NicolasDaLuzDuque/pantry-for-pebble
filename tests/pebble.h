@@ -15,7 +15,9 @@ enum { GColorBlack,GColorWhite,GColorGreen,GColorYellow,GColorCyan,GColorDarkGre
  BUTTON_ID_SELECT,BUTTON_ID_UP,BUTTON_ID_DOWN,BUTTON_ID_BACK };
 #define FONT_KEY_GOTHIC_14_BOLD "14"
 #define FONT_KEY_GOTHIC_18_BOLD "18"
+#define FONT_KEY_GOTHIC_18 "18 regular"
 #define FONT_KEY_GOTHIC_24_BOLD "24"
+#define FONT_KEY_GOTHIC_24 "24 regular"
 #define FONT_KEY_GOTHIC_28_BOLD "28"
 #define fonts_get_system_font(k) (k)
 // Simple glyph widths for exercising the SDK fit decision, not a font renderer.
@@ -35,10 +37,15 @@ static void graphics_draw_text(GContext *c,const char *s,const char *font,GRect 
   labels[i].align=align;labels[i].font=font;
 }
 static int fill;
+static struct {GRect rect;int color;} strokes[128];
+static int nstrokes;
 static void graphics_context_set_fill_color(GContext *c,int color){fill=color;}
 static void graphics_fill_rect(GContext *c,GRect r,int radius,int corners){
   // Only full-width bands determine the background under a text box.
   if(r.x==0 && r.w==200) for(int i=r.y;i<r.y+r.h;i++)paper[i]=fill;
+  else if(nstrokes<(int)(sizeof strokes/sizeof *strokes)) {
+    strokes[nstrokes].rect=r;strokes[nstrokes++].color=fill;
+  }
 }
 static void vibes_short_pulse(void){buzzes++;}
 typedef struct {unsigned due;void (*fn)(void*);void *ctx;} AppTimer;
@@ -65,7 +72,8 @@ static void advance(unsigned dt){
 enum { APP_MSG_OK,DICT_OK=0,TUPLE_CSTRING=1,TUPLE_UINT,TUPLE_INT,
  MESSAGE_KEY_Op,MESSAGE_KEY_Seq,MESSAGE_KEY_Token,MESSAGE_KEY_State,MESSAGE_KEY_Store,MESSAGE_KEY_Group,
  MESSAGE_KEY_Title,MESSAGE_KEY_Qty,MESSAGE_KEY_Progress,MESSAGE_KEY_Hint,MESSAGE_KEY_Buzz,MESSAGE_KEY_Undo,
- MESSAGE_KEY_Action,MESSAGE_KEY_Rows,MESSAGE_KEY_Ref,MESSAGE_KEY_Notice,MESSAGE_KEY_Route,MESSAGE_KEY_Shared,KEYS };
+ MESSAGE_KEY_Action,MESSAGE_KEY_Rows,MESSAGE_KEY_Ref,MESSAGE_KEY_Notice,MESSAGE_KEY_Route,MESSAGE_KEY_Shared,
+ MESSAGE_KEY_DetailPage,MESSAGE_KEY_Article,MESSAGE_KEY_Launch,KEYS };
 typedef union {uint8_t uint8;uint16_t uint16;uint32_t uint32;} Value;
 typedef struct {int type,length;const Value *value;} Tuple;
 typedef struct {Tuple v[KEYS];Value numbers[KEYS];int cursor;} DictionaryIterator;
@@ -89,7 +97,8 @@ static int app_message_outbox_send(void){
   }
   sends++;return send_error;
 }
-static void layer_mark_dirty(Layer *l){}
+static unsigned dirty;
+static void layer_mark_dirty(Layer *l){dirty++;}
 static void window_stack_pop_all(bool b){}
 static Window *window_create(void){return NULL;}
 static Layer *window_get_root_layer(Window *w){return NULL;}

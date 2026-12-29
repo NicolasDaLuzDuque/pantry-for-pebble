@@ -60,9 +60,8 @@ int main(void) {
   CHECK(key_down("select") && key_up("select") && OP("check"));
   CHECK(!key_down("select")); accept_page(ui.seq,"item",EDIT_CART,500);details("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","Pears",true);
   CHECK(!key_up("select") && !ui.request);CHECK(!key_down("select"));rearm();CHECK(!key_up("select"));
-  CHECK(key_down("select") && held_select() && OP("undo"));
-  accept_page(ui.seq,"item",EDIT_CART,500); details("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","",false);
-  CHECK(!held_select() && !key_up("select") && !ui.request);
+  CHECK(key_down("select"));consume_hold();
+  CHECK(!key_up("select") && !ui.request && eligible());
   rearm(); CHECK(key_down("select") && key_up("select") && OP("check"));
   accept_page(ui.seq,"done",EDIT_CART,500);details("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","Oat milk",true);
   CHECK(!key_down("select") && !key_up("select"));
@@ -122,7 +121,8 @@ int main(void) {
   press("select"); CHECK(OP("check")); CHECK(accept_page(ui.seq,"done",2,570));
   CHECK(details(newer,"Pears",true));press("back");press("down");press("select");CHECK(OP("review"));
   CHECK(accept_page(ui.seq,"cart",2,569));CHECK(!details(ref,"Pears",false));
-  rearm(); CHECK(key_down("select") && held_select() && OP("undo"));CHECK(!key_up("select"));
+  rearm(); CHECK(key_down("select"));consume_hold();CHECK(!key_up("select") && !ui.request && eligible());
+  press("back");press("select");CHECK(OP("undo"));
   CHECK(!strcmp(pending_name("Carrots"),"Pears") && !confirmation[0]);
   CHECK(accept_page(ui.seq,"unknown",0,0));CHECK(!eligible() && !confirmation[0]);
   CHECK(!pending_name("Carrots"));

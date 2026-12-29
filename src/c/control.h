@@ -30,8 +30,12 @@ static void invalidate(void) {
   dismiss();
 }
 static bool is(const char *state) { return !strcmp(ui.state,state); }
-static void begin(const char *op) {
+static uint32_t next_sequence(void) {
   if (++ui.seq > 2147483647) ui.seq = 1;
+  return ui.seq;
+}
+static void begin(const char *op) {
+  next_sequence();
   ui.read_request=ui.permission[0]!=0;
   ui.armed = ui.menu = false;
   dismiss();
@@ -71,7 +75,7 @@ static bool accept_page(uint32_t n,const char *state,int mode,uint32_t ttl) {
     return true;
   }
   invalidate();
-  ui.collected = (ui.edit && edit) && !strcmp(ui.request,"check");
+  ui.collected = (ui.edit && edit) && (!strcmp(ui.request,"check") || !strcmp(ui.request,"retryCheck"));
   ui.request = NULL;
   ui.edit = edit;
   strcpy(ui.state,state);
@@ -141,7 +145,8 @@ static void press(const char *k) {
     ui.debounce = true;
     int action = menu_action(ui.line);
     if (ui.menu && action<0 && ui.permission[0]) { ui.menu=false; ui.asking=true; return; }
-    if (!ui.menu) begin(ui.edit && ui.token[0] ?
+    if (!ui.menu && ui.edit && is("done")) begin("review");
+    else if (!ui.menu) begin(ui.edit && ui.token[0] ?
       (is("item") ? "check" : is("cart") ? (ui.shared ? "returnPick" : "return") :
        ui.direct ? "switchNext" : ui.pick ? "stores" : "sync") : "sync");
     else if (action < 0) begin("undo");
@@ -157,7 +162,7 @@ static void press(const char *k) {
 }
 static bool writing(void) {
   return ui.edit && ui.request && (!strcmp(ui.request,"check") || !strcmp(ui.request,"undo") ||
-    !strcmp(ui.request,"return") || !strcmp(ui.request,"returnYes"));
+    !strcmp(ui.request,"return") || !strcmp(ui.request,"returnYes") || !strcmp(ui.request,"retryCheck"));
 }
 static const char *pending_name(const char *title) {
   if (!writing()) return NULL;
@@ -212,11 +217,6 @@ static bool key_up(const char *key) {
   press(key);
   return true;
 }
-static bool held_select(void) {
-  if (!ui.armed || !ui.held || strcmp(ui.held,"select") || ui.menu || ui.request) return false;
+static void consume_hold(void) {
   ui.armed = false;
-  if (!eligible()) return false;
-  ui.debounce = true;
-  begin("undo");
-  return true;
 }

@@ -104,19 +104,24 @@ exports.view = function(s, stores, categories, items, review, previous, prefix, 
     if (bucket.storeId === s.activeStoreId) done += bucket.items.length;
   });
   var reviewing = false, positions = [0,0], issued = [];
+  var parkedItem = false;
   if (previous) {
     reviewing = previous.reviewing;
     positions = [Math.max(0,indexOfId(items,previous.item)), Math.max(0,indexOfId(cart,previous.cart))];
+    parkedItem = !!previous.parkedItem && indexOfId(items,previous.item)>=0;
   }
   function selection() {
     var a = items[positions[0]], b = cart[positions[1]];
-    return {item:a && a.id, cart:b && b.id, reviewing:reviewing};
+    return {item:a && a.id, cart:b && b.id, reviewing:reviewing, parkedItem:parkedItem};
   }
   function card(op,anchor) {
-    if (anchor !== undefined && (op === 'next' || op === 'prev' || op === 'stay')) {
+    var leaving = op === 'review' || op === 'list';
+    if (anchor !== undefined && (leaving || op === 'next' || op === 'prev' || op === 'stay')) {
+      // Resolve against the departing window, before swapping issued aliases.
       var origin = target(anchor);
-      if (!origin) return {State:'stale'};
+      if (!origin || (leaving && origin.cart !== (op === 'list'))) return {State:'stale'};
       positions[reviewing?1:0] = indexOfId(reviewing?cart:items,origin.id);
+      if (op === 'review') parkedItem=true;
     }
     issued = [];
     if (op === 'review') reviewing = true;
@@ -169,5 +174,29 @@ exports.view = function(s, stores, categories, items, review, previous, prefix, 
   function target(ref) {
     for (var i=0;i<issued.length;i++) if (issued[i].ref === ref) return issued[i];
   }
-  return {card:card, selection:selection, target:target};
+  function article(ref,index) {
+    var issuedRow=target(ref);
+    if (!issuedRow) return;
+    var list=issuedRow.cart ? cart : items, item=list[indexOfId(list,issuedRow.id)];
+    function clean(s) { return typeof s === 'string' ? clip(s,Infinity) : ''; }
+    var desc=clean(item.description), notes=clean(item.notes);
+    var body=[clean(item.name),clean(item.quantity) || 'Quantity not listed',
+      'Store: '+clean(storeName(issuedRow.cart ? location[item.id] : s.activeStoreId)),
+      'Category: '+clean(label(categories,item.categoryId,'Other')),'',
+      [desc,notes !== desc ? notes : ''].filter(Boolean).join('\n\n') || 'No description or notes'].join('\n');
+    // At most 120 UTF-16 units (360 UTF-8 bytes), keeping pairs together.
+    // A nearby word boundary makes the watch's next screen easier to read.
+    function edge(at) {
+      if (at >= body.length) return body.length;
+      if (at < 1) return 0;
+      var c=body.charCodeAt(at);
+      if (c >= 0xdc00 && c <= 0xdfff) at--;
+      var space=Math.max(body.lastIndexOf(' ',at-1),body.lastIndexOf('\n',at-1));
+      return space >= at-12 ? space+1 : at;
+    }
+    var start=edge(index*108), end=edge((index+1)*108);
+    if (start===end) return;
+    return (end<body.length ? '+' : '=')+body.slice(start,end);
+  }
+  return {card:card, selection:selection, target:target, article:article};
 };
