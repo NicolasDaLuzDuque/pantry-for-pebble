@@ -6,15 +6,21 @@ First time? Follow [installation and sign-in](installation.md).
 
 ## The shopping list
 
-Wait for **Select to add**, check the highlighted product and press **Select** to add it to the cart. **Up** and **Down** move between products; aisle headings are not selectable. Up to three items are shown at a time. The store and confirmed progress remain visible.
+**Up** and **Down** move between products, skipping the aisle headings. The watch shows up to three products at a time. At Market, **5 left** means five products still to pick up at this store. The six bananas count as one product.
 
-Use distinct presses about 0.7–1 second apart and wait for the highlight to move. A rapid second tap or a press spanning a page change can be ignored to avoid selecting the wrong item. The watch can queue up to three changes, including one in flight; yellow shows the pending count and last requested item. You can continue browsing while waiting. A pending item is not confirmed until the result is acknowledged; green and a pulse indicate a confirmed change.
+![Shopping list at Market with six bananas selected and five products left](screenshots/list.png) ![Avocados, 2 pcs. One ripe for today, one for the weekend.](screenshots/item-note.png) ![Cart at Market with bananas, avocados and Greek yogurt](screenshots/cart.png)
 
-Press **Back** for the menu. Choose **Cart review**, highlight an eligible item and press **Select** to return it to the list. In a read-only or locked view, Select refreshes rather than changes the cart. Checkout and finishing the trip stay on the phone.
+- **Add an item:** Wait for **Select to add**, check the highlighted product and press **Select** briefly. Give the highlight time to move. A rapid second tap or a press spanning a page change can be ignored. Aim for 0.7–1 second between presses.
+- **Read a note:** Hold **Select** for about 650 ms on a product in the list or cart. Release it to read the full name, quantity and any notes. Use **Up** and **Down** for more text, then **Back** to return to that product. This doesn't change the cart. If you see **Cached details only**, some information may be missing.
+- **Check the cart:** Choose **Back → Cart review**. The cyan header distinguishes the cart from the shopping list. To put an eligible item back, highlight it and press **Select**. On a shared trip, [confirm the return](#shared-trips). To resume shopping, choose **Back → Shopping list**. Each view remembers its own selection. If you see **Selection changed**, check the new highlight before pressing Select.
+
+In a view-only list, a short press of **Select** refreshes instead of editing the cart.
+
+You can keep browsing with up to three additions pending. **Adding** or **Queued** turns yellow if you're still waiting. A green **Got** message confirms the addition. If the watch says **Add not confirmed**, [check the cart before retrying](troubleshooting.md#a-change-may-have-happened).
 
 ## Undo
 
-Use **Back → Undo [name]** for your last eligible watch addition. You can also hold **Select** once all additions are confirmed. Undo does not reverse a return.
+Use **Back → Undo [name]** for your last eligible watch addition. Holding **Select** opens details instead. Undo does not reverse a return.
 
 On a shared trip, check with the other shopper if you've both handled the same item. If they put it back and add it again, Pantry may not distinguish their addition from yours. Undo could remove their pick.
 
@@ -24,8 +30,6 @@ While additions are pending, the named menu option can cancel an unsent pick or 
 
 Join or start the trip in Pantry on the phone. When **Shared trip** appears, read the warning and press **Up: allow shared**, or **Back: cancel**. This approval is for this trip and connection, not a saved preference; neither choice changes Pantry. The cart and active store are shared, so other shoppers see your changes and a store switch affects everyone.
 
-![Shared shopping list with a tomato selected](screenshots/list.png) ![The tomato in the shared cart](screenshots/cart.png) ![Confirming whether to return the tomato to the shared list](screenshots/return.png)
-
 To return an item, open **Back → Cart review**, select an item from the current store, and check its name, quantity and store on **Return to shared list?** Press **Select** again to confirm, or **Back** to cancel. You can return another shopper's item, but not one from a different store.
 
 If someone switches stores as you add an item, it can end up in the wrong store's cart. Agree on when to switch, avoid changing the same item at the same time and use **Back → Refresh** when in doubt.
@@ -34,12 +38,16 @@ If someone switches stores as you add an item, it can end up in the wrong store'
 
 On an eligible multi-store route, choose **Back → Switch store**, browse with Up/Down, then press Select on the named destination. Back cancels. Selecting the current store does nothing. The watch reloads the list and cart after a switch; it never advances or finishes a trip automatically. Switching is unavailable on combined, one-store, storeless or read-only trips and while edits are pending or unresolved.
 
-On **Store clear**, wait for the shortcut hint. With exactly two planned stops, short Select switches to the named other store; with three or more it opens the picker, where a separate Select chooses the stop. **All collected** has no shortcut, but the Back menu can still offer the picker. Long Select remains reserved for Undo.
+**Store clear** means there are no products left at this stop, but other stores still have items. Wait for the shortcut hint. With two eligible stops, press **Select** to switch to the other store shown on screen. With three or more, press **Select** to open the picker and **Select** again to choose a stop. If switching is unavailable, the watch offers a refresh instead.
 
-![Market is clear and the watch offers to switch to Bakery](screenshots/clear.png) ![Store picker with Bakery highlighted for everyone on the trip](screenshots/stores.png)
+![Market has zero items left. The watch offers to switch everyone to Bakery.](screenshots/clear.png) ![All collected at Bakery. Finish on phone.](screenshots/all-collected.png)
+
+When you see **All collected**, wait for **Select: view cart** and press **Select** to review the trip's cart. In view-only mode a short press refreshes instead. You can still use **Back → Switch store** if available. Finish the trip and check out on your phone.
 
 ## Refresh and access
 
-The watch refreshes on launch, reconnect, **Back → Refresh**, and after about 60 seconds idle while open, connected and shopping. Idle refresh waits while a button is held, a menu or confirmation is open, or an edit is pending. Phone changes can therefore take longer than a minute to appear, especially while busy or offline. A successful edit uses the last validated view; it does not independently check for other people's changes.
+Pantry refreshes when you open it or reconnect. On both solo and shared trips, it also refreshes automatically after about 60 seconds of inactivity while you're connected and shopping. Leave the list or cart open and it keeps checking. Choose **Back → Refresh** to check sooner.
+
+This isn't a fixed one-minute schedule. Scrolling restarts the timer. Holding a button, reading item details, opening a menu or confirmation, or waiting for an edit pauses automatic refresh. If you keep shopping, someone else's changes can take longer than a minute to appear. Adding an item doesn't fetch their changes.
 
 **Disconnect** keeps the saved login. To remove it, use **Forget saved sign-in → Forget and disconnect** in phone settings and revoke the app password in Nextcloud when appropriate. For errors and older view-only logins, see [troubleshooting](troubleshooting.md).

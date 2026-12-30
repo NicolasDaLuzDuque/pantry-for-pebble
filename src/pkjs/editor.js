@@ -4,13 +4,18 @@ var client = require('./client');
 var model = require('./model');
 var canReturn = model.canReturn;
 var SEQ_MAX = 2147483647;
+function newer(seq,old) {
+  var distance=(seq-old+SEQ_MAX)%SEQ_MAX;
+  return distance>0 && distance<=SEQ_MAX/2;
+}
 // Only the approved edit path installs this policy. Pin the first observed
 // active trip even if the remaining GETs fail. A null trip before it is OK.
 module.exports = function editor(port,nonce,nextScope,pinned,approvedStore,sharing) {
   var action, actionSeq, session, signature, changed, changedStore, changedMembers, last, pending, caller;
   sharing = sharing || {known:false, allowed:false};
   function needsShared() { return sharing.known && !sharing.allowed; }
-  var storeLabels, picker, returnRef, fingerprints, direct;
+  var storeLabels, picker, returnRef, fingerprints, unchecked, checkedIds, retryOffer, direct;
+  var recoverySeq;
   var knownOrder = [];
   function activeStop() { return session.stores.map(function(stop){return stop.storeId;}).indexOf(session.activeStoreId); }
   function observe(s,uid,scope) {
@@ -22,22 +27,25 @@ module.exports = function editor(port,nonce,nextScope,pinned,approvedStore,shari
     caller = uid;
     return peers;
   }
+  function row(i) {
+    return [i.id,i.listId,i.updatedAt,i.name,i.quantity,i.categoryId,i.description,
+      i.createdAt,i.done,i.doneBy,i.doneAt,i.archivedAt,i.deletedAt,i.storeIds];
+  }
+  function detailFingerprint(item) { return JSON.stringify(row(item).concat([item.notes])); }
   function capture(s,items,review,stores,categories) {
     if (review.uncheckedCount < items.length || items.some(function(item){
       return s.activeStoreId !== null && item.storeIds.length && item.storeIds.indexOf(s.activeStoreId) < 0;
     })) throw {state:'invalid'};
     // Compare row contents and cart membership, not display order or
     // differing stock projections. The view still uses Pantry's order.
-    function row(i) {
-      return [i.id,i.listId,i.updatedAt,i.name,i.quantity,i.categoryId,i.description,
-        i.createdAt,i.done,i.doneBy,i.doneAt,i.archivedAt,i.deletedAt,i.storeIds];
-    }
     function label(i) { return [i.id,i.name]; }
     var checked = {}, rows = items.map(row);
+    unchecked = {}; checkedIds=checked;
+    items.forEach(function(i){ unchecked[i.id]=i; });
     fingerprints = {};
     review.stores.forEach(function(bucket){
       bucket.items.forEach(function(i){
-        checked[i.id] = true;
+        checked[i.id] = i.listId;
         var content = row(i);
         content.push(bucket.storeId,i.checkedBy == null || i.checkedBy === caller ? null : i.checkedBy);
         if (bucket.storeId === s.activeStoreId && model.assignedHere(i,bucket.storeId) &&
@@ -74,8 +82,16 @@ module.exports = function editor(port,nonce,nextScope,pinned,approvedStore,shari
     knownOrder = order;
   }
   var reader = client(port,{observe:observe,capture:capture,sharedCart:function(){return sharing.known;},storeRace:function(){
-    last = null; knownOrder = [];
+    last = retryOffer = null; knownOrder = [];
   }},nextScope);
+  function sameStop(proof) {
+    return session.activeStoreId===proof.stop && model.members(session)===proof.members && !needsShared();
+  }
+  function exactOutstanding(proof) {
+    var item=unchecked[proof.id], issued=reader.target(proof.ref);
+    return sameStop(proof) && item && detailFingerprint(item)===proof.fingerprint && issued &&
+      issued.id===proof.id && !issued.cart && !issued.blocked;
+  }
   function run(op,reply,token,ref,seq) {
     function display(page) {
       direct = false;
@@ -95,11 +111,30 @@ module.exports = function editor(port,nonce,nextScope,pinned,approvedStore,shari
           try { page.Action = action = nonce(); actionSeq = seq; }
           catch (ignore) { return reply({State:'blocked'}); }
         }
+        if (recoverySeq === undefined || newer(seq,recoverySeq)) recoverySeq=seq;
       }
       reply(page);
     }
-    var distance = (seq-actionSeq+SEQ_MAX)%SEQ_MAX;
-    var currentAction = action && token === action && distance > 0 && distance <= SEQ_MAX/2;
+    var currentAction = action && token === action && newer(seq,actionSeq);
+    var manual=op==='retryCheck';
+    if (manual) {
+      var decision=retryOffer;
+      if (!decision || token!==decision.token || ref!==decision.proof.ref || !newer(seq,decision.seq) ||
+          !sameStop(decision.proof) || pending || picker || returnRef) return reply({State:'stale'});
+      retryOffer = action = null; // Spend before the first GET, not after it.
+      return reader.run('sync',function(page){
+        if (!page.Title) return display(page);
+        if (!exactOutstanding(decision.proof) || page.Store!==decision.store) {
+          page.Notice=changedStore ? 'storeChanged' : changedMembers ? 'membersChanged' :
+            sameStop(decision.proof) && checkedIds[decision.proof.id]===decision.proof.list ? 'inCart' : 'changed';
+          return display(page);
+        }
+        if (!port.beginRetry()) return;
+        submit(reader.target(ref),false,false,false,decision.proof,page.Progress);
+      },decision.selection);
+    }
+    if (retryOffer && (op!=='sync' || token!==undefined || !newer(seq,retryOffer.seq))) return reply({State:'stale'});
+    retryOffer=null;
     if (op === 'allowShared' || op === 'sharedBack') {
       if (!needsShared() || !currentAction || ref !== undefined) return reply({State:'stale'});
       action = null;
@@ -185,7 +220,22 @@ module.exports = function editor(port,nonce,nextScope,pinned,approvedStore,shari
           }
           else if (changedStore) { pending = null; page.Notice = 'storeChanged'; }
           else if (changedMembers) { pending = null; page.Notice = 'membersChanged'; }
-          else if (pending) { pending = null; page.Notice = 'reconciled'; }
+          else if (pending) {
+            var incident=pending;
+            pending=null;page.Notice='reconciled';
+            if (incident.recovery && incident.recovery.seq===seq && incident.proof && sameStop(incident.proof)) {
+              var proof=incident.proof;
+              if (checkedIds[proof.id]===proof.list) page.Notice='inCart';
+              else if (incident.recovery.offer && exactOutstanding(proof) && page.State==='item') {
+                try { retryOffer={seq:seq,token:nonce(),proof:proof,selection:incident.selection,
+                  store:page.Store}; } catch (ignore) { return reply({State:'blocked'}); }
+                var offer={State:'retryOffer',Title:proof.title,Qty:proof.qty,Store:page.Store,Progress:page.Progress,
+                  Hint:'EDIT',Action:retryOffer.token,Ref:proof.ref};
+                if (sharing.known) offer.Shared='yes';
+                return reply(offer);
+              }
+            }
+          }
           else if (changed && !last) page.Notice = 'changed';
         }
         if (!page.Title) last = null;
@@ -195,15 +245,21 @@ module.exports = function editor(port,nonce,nextScope,pinned,approvedStore,shari
     var target = undo ? last : reader.target(ref);
     if (!currentAction || !target ||
         (undo ? ref !== undefined : target.cart !== returning || target.blocked)) return reply({State:'stale'});
+    var original=op==='check' && unchecked[target.id];
+    var proof=original && {id:target.id,ref:target.ref,title:target.title,qty:target.qty,list:original.listId,
+      fingerprint:detailFingerprint(original),stop:session.activeStoreId,members:model.members(session)};
+    submit(target,undo,returning,removing,proof);
+    function submit(target,undo,returning,removing,proof,beforeRetry) {
     var selection = reader.selection(), id = target.id;
     if (!undo) selection[returning ? 'cart' : 'item'] = id;
     action = null;
     var prior = last;
     last = null;
-    pending = {selection:undo ? {item:id} : selection};
+    pending = {selection:undo ? {item:id} : selection, proof:proof};
     port.change(session.houseId,session.id,id,removing?'uncheck':'check',function(error,data){
       if (['expired','auth','blocked','replaced'].indexOf(error) >= 0) return reply({State:error});
       if (error === 'rejected' || (!error && data && data.success === false)) {
+        if (manual) return reply({State:'unknown'});
         pending = null;
         var restored = reader.project(selection);
         if (restored.Title) {
@@ -214,8 +270,9 @@ module.exports = function editor(port,nonce,nextScope,pinned,approvedStore,shari
         return display(restored);
       }
       if (error || !data || data.success !== true) return reply({State:'unknown'});
-      var after = reader.project(returning ? {reviewing:true,cart:target.next,item:id,first:target.first} :
-        {item:undo ? id : target.next,cart:selection.cart,first:target.first},function(items,review){
+      var after = reader.project(returning ? {reviewing:true,cart:target.next,
+        item:selection.parkedItem ? selection.item : id,parkedItem:selection.parkedItem,first:target.first} :
+        {item:undo ? id : target.next,cart:selection.cart,parkedItem:selection.parkedItem,first:target.first},function(items,review){
         var bucket, i;
         for (i=0;i<review.stores.length;i++) if (review.stores[i].storeId === session.activeStoreId) {
           bucket = review.stores[i].items;
@@ -249,16 +306,33 @@ module.exports = function editor(port,nonce,nextScope,pinned,approvedStore,shari
       if (returning) last = prior && prior.id !== id ? prior : null;
       else if (!undo) last = {id:id,title:target.title,fingerprint:fingerprints[id]};
       if (!undo) { after.Buzz = 1; after.Ref = target.ref; }
+      // Only a verified manual acknowledgement carries its fresh baseline.
+      if (beforeRetry) after.Notice='retry:'+beforeRetry;
       display(after);
     });
+    }
   }
-  function interrupt(anchor,unsent) {
+  function interrupt(anchor,unsent,recovery) {
     if (unsent) pending = null;
-    action = picker = returnRef = last = null;
+    if (pending) pending.recovery=recovery;
+    action = picker = returnRef = last = retryOffer = null;
     reader.interrupt(anchor);
+  }
+  function acceptsRecovery(seq,activeSeq) {
+    return (recoverySeq === undefined || newer(seq,recoverySeq)) &&
+      (actionSeq === undefined || newer(seq,actionSeq)) &&
+      (!retryOffer || newer(seq,retryOffer.seq)) && (activeSeq === undefined || newer(seq,activeSeq));
+  }
+  function readRecovery(seq,anchor) {
+    // Reserve the recovery Seq even if its read fails. A new editor on
+    // launch or reset does not inherit this baseline.
+    recoverySeq=seq;
+    interrupt(anchor);
   }
   // Reopen on the pinned scope without old aliases, actions or receipts.
   function reopen() { return editor(port,nonce,nextScope,pinned,undefined,sharing); }
   return {run:run,close:reader.close,interrupt:interrupt,reopen:reopen,unresolved:function(){ return !!pending; },
+    acceptsRecovery:acceptsRecovery,readRecovery:readRecovery,
+    article:function(ref,index){ return !pending && !retryOffer && !picker && !returnRef && !needsShared() && reader.article(ref,index); },
     routing:function(){return model.route(session) || sharing.known;}};
 };

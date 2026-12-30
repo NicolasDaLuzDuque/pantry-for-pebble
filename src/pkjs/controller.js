@@ -102,10 +102,13 @@ module.exports = function controller(env, notify) {
         if (stop) return done(stop);
         var turn = overrun;
         if (turn && turn()) return;
-        args.push(function(error,data) {
+        var retryCheck=turn && turn.retryCheck && fn===active.change && args[3]==='check';
+        var attempts=0;
+        args.push(function(error,data,retryable) {
           if (active !== port || turn !== overrun) return;
           var stop = ended();
           if (stop) return done(stop);
+          if (retryCheck && retryable) turn.sawTransient=true;
           if (!error && args[0] === '/ocs/v2.php/cloud/user') {
             // Validate the canonical account before the first trip request.
             if (expectedUser && (!data || data.id !== expectedUser)) return done('auth');
@@ -113,19 +116,47 @@ module.exports = function controller(env, notify) {
           }
           // A suspended timer cannot turn a late positive reply into a receipt.
           if (write && (!error || error === 'rejected') && turn && turn()) return;
+          if (retryCheck && retryable && attempts<2) {
+            var delay=attempts ? 900 : 300;
+            // Share the original eight-second write budget across backoff
+            // and attempts. Keep at least a second for an actual request.
+            if (turn.until-now() >= delay+1000 && remainingMs() >= delay+1000) {
+              try {
+                var scheduled=env.setTimeout(function(){
+                  if (active !== port || turn !== overrun || turn.backoff!==scheduled) return;
+                  turn.backoff=undefined;
+                  var reason=ended();
+                  if (reason) return done(reason);
+                  if (turn()) return;
+                  if (turn.until-now()<1000 || remainingMs()<1000) return done('unknown');
+                  attempts++;
+                  dispatch();
+                },delay);
+                turn.backoff=scheduled;
+                return;
+              } catch (ignore) { return done('unknown'); }
+            }
+          }
+          // A later refusal cannot disprove an earlier ambiguous POST.
+          if (attempts && (error === 'rejected' || (!error && data && data.success === false))) return done('unknown');
           done(error,data);
         });
         // The saved-record bridge and operation budget check run above.
         // Sample again immediately before dispatch, including for a POST.
-        if (expired()) return done('expired');
-        if (turn && write) turn.submitted();
-        fn.apply(active,args);
+        function dispatch() {
+          if (expired()) return done('expired');
+          if (turn && write) turn.submitted();
+          fn.apply(active,args);
+        }
+        dispatch();
       };
     }
     return {close:active.close, get:guard(active.get), change:guard(active.change), advance:guard(active.advance),
-      overdue:function(){return overrun && overrun();}};
+      overdue:function(){return overrun && overrun();},
+      beginRetry:function(){return active===port && overrun && overrun.beginRetry && overrun.beginRetry();}};
   }
   function stopDeadline() {
+    if (overrun && overrun.backoff !== undefined) env.clearTimeout(overrun.backoff);
     if (deadline !== undefined) env.clearTimeout(deadline);
     deadline = overrun = undefined;
   }
@@ -215,6 +246,7 @@ module.exports = function controller(env, notify) {
       saving = intent.input = null;
       result.state = 'saved';
       editing = true;
+      launchTag=undefined;
       expectedUser = uid;
       boundRecord = outcome.raw;
       sessionEvent = gate.event;
@@ -233,14 +265,26 @@ module.exports = function controller(env, notify) {
   }
   // Non-secret freshness tag, not an authorization mechanism. The timestamp
   // and random boot salt separate restarts without requiring storage in PKJS.
-  var salt, serial = 0;
+  function randomWords(count) {
+    try { return env.crypto.getRandomValues(new Uint32Array(count)); }
+    catch (ignore) {
+      var words=[];
+      for (var i=0;i<count;i++) words.push(Math.floor(Math.random()*4294967296));
+      return words;
+    }
+  }
+  var salt, serial = 0, launchTag, launchSerial;
+  function nextLaunch() {
+    if (launchSerial === undefined) launchSerial=randomWords(1)[0]%2147483647;
+    launchSerial=launchSerial%2147483647+1;
+    return launchTag=launchSerial;
+  }
+  function tagged(reply,tag) {
+    return function(page) { page.Launch=tag;reply(page); };
+  }
   function nextToken() {
     if (!salt) {
-      var parts = [];
-      try { parts = env.crypto.getRandomValues(new Uint32Array(3)); }
-      catch (ignore) {
-        for (var i=0;i<3;i++) parts.push(Math.floor(Math.random()*4294967296));
-      }
+      var parts = randomWords(3);
       salt = Date.now().toString(36)+'-'+parts[0].toString(36)+parts[1].toString(36)+parts[2].toString(36);
     }
     return salt+'-'+(++serial).toString(36);
@@ -318,6 +362,7 @@ module.exports = function controller(env, notify) {
       if (typeof env.btoa !== 'function' || typeof env.setTimeout !== 'function' ||
           typeof env.clearTimeout !== 'function') return reply('blocked');
       reset();
+      launchTag=undefined;
       notify({State:'setup'});
       try { gate = challenge(msg.base,msg.ticket); } catch (ignore) { return reply('blocked'); }
       gate.edit = cart;
@@ -383,6 +428,7 @@ module.exports = function controller(env, notify) {
       // Back may be in transit when the phone finishes connecting. Retain
       // only this event identifier, not the preflight or submitted fields.
       editing = gate.edit;
+      launchTag=undefined;
       sessionEvent = gate.event;
       gate = null;
       startAccess(since,true);
@@ -443,22 +489,28 @@ module.exports = function controller(env, notify) {
       watch('sync',reply,undefined,undefined,seq);
     });
   }
-  function watch(op, reply, token, ref, seq) {
+  function watch(op, reply, token, ref, seq, generation) {
+    var recovery=op==='sync' && token==='recover';
+    // A generation is correlation, not an action token. Reject an old
+    // watch before touching the grant, live editor or any operation timer.
+    if (recovery && (!launchTag || generation!==launchTag)) return;
+    if (op==='sync' && seq!==undefined) reply=tagged(reply,launchTag || nextLaunch());
     var switchRequest = op === 'switchStore' || op === 'switchNext';
     var picker = switchRequest || ['stores','storeNext','storePrev','storeBack'].indexOf(op) >= 0;
     var sharedGate = op === 'allowShared' || op === 'sharedBack';
     var sharedReturn = ['returnPick','returnBack','returnYes'].indexOf(op) >= 0;
-    if (['launch','shop','rememberShop','sync','cancel','disconnect','approve','approveCart','check','return','undo',
+    if (['launch','shop','rememberShop','sync','cancel','disconnect','approve','approveCart','check','retryCheck','return','undo',
          'list','review','prev','next'].indexOf(op) < 0 && !picker && !sharedGate && !sharedReturn) return reply({State:'stale'});
     if (op === 'launch') {
       if (token !== undefined || ref !== undefined) return reply({State:'stale'});
       if (expired()) { if (saving) saveFailed('expired'); else reset(false,'expired'); }
       if (gate) return reply({State:'busy'});
+      if (auto && auto.opening && !auto.promoting && seq !== undefined && seq === auto.seq) return;
+      reply=tagged(reply,nextLaunch());
       if (auto && auto.opening && !auto.promoting) {
         // A retransmission already has a reply pending. A reopened watch
         // cannot accept that Seq: retire only the obsolete saved read,
         // not an independently prepared Forget, and revalidate from scratch.
-        if (seq !== undefined && seq === auto.seq) return;
         endAccess(true);
         return launch(reply,null,seq);
       }
@@ -511,6 +563,8 @@ module.exports = function controller(env, notify) {
       if (ended()) { reset(); return reply({State:'replaced'}); }
       return launch(reply,auto.scope,seq,op === 'rememberShop');
     }
+    var lost = editing && recovery;
+    if (lost && reader && !reader.acceptsRecovery(seq,overrun && overrun.seq)) return;
     if ((reopening || (auto && auto.opening)) && deadline !== undefined) return reply({State:'busy'});
     if (!reader) return reply({State:'setup'});
     if (auto && (op === 'sync' || op === 'next' || op === 'prev' || op === 'list' || op === 'review')) auto.ticket = null;
@@ -520,27 +574,42 @@ module.exports = function controller(env, notify) {
     if (overrun && seq !== undefined && overrun.seq === seq) return;
     // A watch that lost its write reply has already dropped the queue.
     // Supersede the old request before starting a fresh read.
-    var lost = editing && op === 'sync' && token === 'recover';
     if (lost) {
       stopDeadline();
-      reader.interrupt(ref);
+      reader.readRecovery(seq,ref);
       if (!port.interrupt()) { reset(); return reply({State:'blocked'}); }
     } else if (deadline !== undefined) return reply({State:'busy'});
-    var editRequest = editing && (op === 'check' || op === 'undo' || op === 'return' || op === 'returnYes' || switchRequest);
+    var manual=op==='retryCheck' && editing;
+    var editRequest = editing && (op === 'check' || op === 'undo' || op === 'return' || op === 'returnYes' || switchRequest || manual);
     var submitted = false, recovering = lost;
+    var mutationCutoff;
     function transient(state) {
+      var qualifies=!!(submitted && overrun && overrun.sawTransient);
       stopDeadline();
       if (expired()) return deliver({State:'expired'});
-      reader.interrupt(null,editRequest && !submitted);
+      var decision=qualifies || (manual && submitted) ? {seq:seq,offer:qualifies} : null;
+      reader.interrupt(null,editRequest && !submitted,decision);
       if (!port.interrupt()) return deliver({State:'blocked'});
       if (recovering) return deliver({State:submitted ? 'unknown' : state});
+      if (manual && !submitted) { recovering=true;return deliver({State:state}); }
+      if (mutationCutoff && now() >= mutationCutoff) {
+        recovering=true;
+        return deliver({State:submitted ? 'unknown' : 'timeout'});
+      }
       // A single, independent GET-only pass. Never re-enter the edit path.
       recovering = true;
       budget(false);
+      if ((qualifies || manual) && seq !== undefined) notify({State:'checkingCart',Seq:seq});
       reader.run('sync',deliver,undefined,undefined,seq);
     }
     function budget(write) {
       var start = now(), max = write ? 8000 : 18000;
+      // The watch gives either edit 29s. Leave 2s for the bridge. A
+      // deliberate retry shares that window across fresh validation,
+      // its one POST, and any remaining read-only reconciliation.
+      if (!mutationCutoff && (manual || (write && op==='check'))) mutationCutoff=start+27000;
+      if (manual && !write && !recovering) max=9000;
+      if (mutationCutoff) max=Math.min(max,Math.max(0,mutationCutoff-start));
       function timeout() {
         if (overrun !== checkTime) return;
         if (editing && !reopening && !(auto && auto.opening)) return transient('timeout');
@@ -554,11 +623,17 @@ module.exports = function controller(env, notify) {
       }
       checkTime.submitted = function(){ submitted = true; };
       checkTime.seq = seq;
+      checkTime.retryCheck=write && op==='check';
+      checkTime.until=start+max;
+      if (manual && !write && !recovering) checkTime.beginRetry=function(){
+        if (checkTime()) return false;
+        stopDeadline();budget(true);return true;
+      };
       overrun = checkTime;
       deadline = env.setTimeout(timeout,max);
     }
-    if (op === 'sync' || editRequest) budget(editRequest);
-    if (!editing && (op === 'check' || op === 'undo' || op === 'return' || picker || sharedGate || sharedReturn)) return reply({State:'stale'});
+    if (op === 'sync' || editRequest) budget(editRequest && !manual);
+    if (!editing && (op === 'check' || op === 'retryCheck' || op === 'undo' || op === 'return' || picker || sharedGate || sharedReturn)) return reply({State:'stale'});
     function deliver(page) {
       if (op === 'sharedBack' && page.State === 'setup') disconnect();
       if (switchRequest && page.refreshStore) return transient('unknown');
@@ -578,7 +653,7 @@ module.exports = function controller(env, notify) {
       if (!switchRequest && (page.Notice === 'switched' || page.Notice === 'switchRejected')) page.Notice = 'switchUncertain';
       if (lost && page.Title && page.Hint === 'EDIT' && ['storeChanged','switchUncertain','membersChanged'].indexOf(page.Notice)<0)
         page.Notice = 'reconciled';
-      if (recovering && page.Title && page.Hint === 'EDIT') {
+      if (recovering && page.Title && page.Hint === 'EDIT' && page.State !== 'retryOffer') {
         if (editRequest && !submitted) page.Notice = 'skipped';
         else if (!page.Notice) page.Notice = 'online';
       }
@@ -613,5 +688,15 @@ module.exports = function controller(env, notify) {
     if (editing) reader.run(op,deliver,token,ref,seq);
     else reader.run(op,deliver,null,ref);
   }
-  return {watch:watch,config:config};
+  function article(ref,index,reply) {
+    // Keep article responses out of an outstanding write/read's bridge turn.
+    // No action, TTL, network reads or session transitions on this path.
+    if (deadline !== undefined || reopening || (auto && auto.opening)) return;
+    var data='';
+    if (reader && !ended()) {
+      try { data=reader.article(ref,index) || ''; } catch (ignore) {}
+    }
+    reply({State:'article',Ref:ref,DetailPage:index,Article:data});
+  }
+  return {watch:watch,config:config,article:article};
 };

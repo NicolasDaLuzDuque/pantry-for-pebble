@@ -13,8 +13,11 @@
 
 A timeout or lost reply does **not** prove a write failed. The watch cannot recall a request already sent. Inspect the cart or active store on the phone, then refresh before making a new deliberate choice. Do not repeat an action just because it timed out.
 
+For some temporary HTTP errors the phone can [retry an add up to twice](architecture.md#what-counts-as-a-receipt). A gateway can report an error even after Pantry received the request. Losing Bluetooth or restarting the app does not cause a resend.
+
 - **Change rejected** restores the row and discards unsent picks; an earlier eligible Undo may remain available. **Queue stopped** means the outcome could not be established: the first change might have happened and later picks were discarded.
-- **Checking cart…** is a fresh read, not a resend. **Cart rechecked** is a new view, not a receipt; it cannot establish which client made a change. **Queue cleared** means extra picks were discarded. No uncertain write is retried automatically.
+- **Checking cart…** is a fresh read, not a resend. **Cart rechecked** is a new view, not a receipt; it cannot establish which client made a change. **Queue cleared** means extra picks were discarded.
+- **Add not confirmed:** Check the item, quantity and store against the cart on your phone. Press **Back** to refresh without changing anything. If the item still needs adding, press **Select**. The phone checks the trip and item again before making a single attempt. Neither choice restores queued picks.
 - **Undo uncertain:** Check the cart on the phone, then refresh. Do not assume the reversal failed.
 - **Store rechecked** shows the currently validated stop, not proof the switch succeeded. If verification fails, **Verify store** asks you to check the phone and refresh. The switch is not retried automatically.
 - **Back online** means a read recovered. If reconciliation fails, inspect the phone and refresh when connected. A restarted companion, expired access, denial or changed trip may require sign-in again.

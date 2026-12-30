@@ -71,12 +71,12 @@ test('saved sign-in is part of the same app, not an installer or a diagnostic',(
     assert.match(markup,new RegExp('<[^>]*id="'+id+'"[^>]*hidden|<[^>]*hidden[^>]*id="'+id+'"'));
   for(const label of ['Sign in and save','Use saved sign-in','Forget and disconnect'])assert.ok(markup.includes(label));
 });
-test('shared shopping preview declares version 0.10.0 and appends only Shared',()=>{
+test('Pantry keeps its identity and appends detail keys after the shared protocol',()=>{
   const {version,pebble}=require('../package.json');
-  assert.equal(version,'0.10.0');
+  assert.equal(version,'0.11.0');
   assert.equal(pebble.uuid,'a4ad7e26-caac-44ff-82b5-6115509b0424');
   assert.deepEqual(pebble.messageKeys,['Op','Seq','Token','State','Store','Group','Title','Qty','Progress',
-    'Hint','Buzz','Undo','Action','Rows','Ref','Notice','Route','Shared']);
+    'Hint','Buzz','Undo','Action','Rows','Ref','Notice','Route','Shared','DetailPage','Article','Launch']);
 });
 test('settings explain store switching and separate on-watch consent for shared trips',()=>{
   assert.match(html,/switch (?:planned )?stores in Pantry/i);
@@ -107,14 +107,31 @@ test('one shopping setup, cart scope before approval and at deliberate sign-in',
   for(const id of ['approval','credentials','finish'])assert.match(markup,new RegExp('<section hidden id="'+id+'"'));
   const note=markup.split('id="access" disabled')[1].split('id="login"')[0];
   for(const phrase of [/separate account/i,/no private data/i,/dedicated/i,/revocable app password/i,/main password/i,
-    /item labels/i,/diagnostics/i,/4 hours/,/open or join/i,/avoid.*same time as another shopper/i])assert.match(note,phrase);
-  assert.match(note,/stores on your phone between watch actions.*refresh the watch/i);
+    /item labels/i,/diagnostics/i,/4 hours/,/open or join/i])assert.match(note,phrase);
+  assert.match(signing,/avoid.*same time as another shopper/i);
+  assert.match(signing,/stores on your phone between watch actions.*refresh the watch/i);
   assert.match(markup,/role="status"/);
   const digest=require('node:crypto').createHash('sha256').update(html.split('<script>')[1].split('</script>')[0]).digest('base64');
   assert.ok(html.includes(`script-src 'sha256-${digest}'`),'settings script must be hash-pinned');
   assert.match(html,/\[hidden\]\s*\{\s*display:\s*none\s*!important/);
   assert.deepEqual([...markup.matchAll(/\bid="(\w+)"/g)].map(m=>m[1]).sort(),
     'disconnect step title status server base savedOptions shop verify destination bound approval code cartScope proceed credentials access login pass connect privacy returning restoreScope restore finish temporary forgetting confirmForget keep retained forget check'.split(' ').sort());
+});
+test('setup puts preparation before the timer, then distinguishes approval and sign-in',()=>{
+  const markup=html.split('<body>')[1].split('<script>')[0];
+  const first=markup.split('id="server"')[1].split('id="verify"')[0].replace(/<[^>]+>/g,'');
+  assert.match(first,/start or join.*Pantry.*keep Pantry open on your watch/is);
+  assert.match(first,/limited account.*dedicated, revocable app password.*2 minutes.*Check address/is);
+  assert.match(first,/https:\/\/cloud\.example\.org\/nextcloud/);
+  assert.match(markup,/<p class="hint scope">Use the full HTTPS installation address/);
+  assert.match(markup,/<p class="safety scope">Stay on this page/);
+  const approval=markup.split('id="approval"')[1].split('id="proceed"')[0].replace(/<[^>]+>/g,'');
+  assert.match(approval,/full HTTPS address.*eight-character code/is);
+  assert.match(approval,/watch must say Cart access/i);
+  assert.match(approval,/stay on this page.*sign-in.*leaving.*clear the approval/is);
+  assert.match(approval,/separate.*approve shared shopping/is);
+  const sign=markup.split('id="credentials"')[1].split('id="connect"')[0].replace(/<[^>]+>/g,'');
+  assert.match(sign,/revoke.*app password.*Nextcloud/is);
 });
 test('session check is distinct from Check address and explains temporary access',()=>{
   assert.match(html,/<button id="check" hidden disabled>Check session<\/button>/);

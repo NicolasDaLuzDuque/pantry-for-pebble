@@ -82,35 +82,37 @@ fieldset { min-width:0; border:0; padding:0; margin:0; }
 <h1 id="title" tabindex="-1">Connect Nextcloud</h1>
 <p id="status" role="status" tabindex="-1">Waiting for Pebble…</p>
 <section id="server">
-<p>Keep Pantry open on your watch.</p>
+<p>Start or join a trip in Pantry on your phone. Keep Pantry open on your watch while you set up.</p>
+<p class="scope"><strong>Before you start:</strong> Have a separate, limited account without private data and a dedicated, revocable app password ready. You have 2 minutes to sign in from the moment you tap <strong>Check address</strong>.</p>
 <label for="base">Nextcloud address</label>
 <input id="base" inputmode="url" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="384" placeholder="https://cloud.example.org">
-<p class="hint">Include the installation path, without a final slash.</p>
+<p class="hint scope">Use the full HTTPS installation address, including any path, without a final slash. For example: <code>https://cloud.example.org/nextcloud</code></p>
 <div id="savedOptions" hidden>
 <p class="scope">Open Pantry on your watch to shop without typing. For an older saved login, follow the watch prompt to update it. To sign in here instead, enter the exact saved address and approve a fresh code within 2 minutes.</p>
 <button id="shop" disabled>Use saved sign-in</button>
 </div>
-<p class="scope">Have your app password ready. You have 2 minutes to sign in from the moment you tap <strong>Check address</strong>.</p>
 <button id="verify" disabled>Check address</button>
 </section>
 <div id="destination" hidden><p id="bound"></p></div>
 <section hidden id="approval">
-<p>Check the address above and compare this code with your watch.</p>
+<p>Check the full HTTPS address above, including the installation path. Match this eight-character code on your watch.</p>
 <strong id="code" dir="ltr"></strong>
-<p class="scope" id="cartScope"><strong>Cart access</strong> lets Pantry read your account ID and trip, add items, return selected cart items, undo your last watch addition and switch planned stores in Pantry. On a shared trip, cart and store changes affect everyone. Approve shared shopping on your watch before making shared edits.</p>
-<p class="scope">If the code matches and you agree, press <strong>Select</strong> on your watch. Press <strong>Back</strong> to cancel.</p>
+<p class="scope" id="cartScope">Your watch must say <strong>Cart access</strong>. This lets Pantry read your account ID and trip, add items, return selected cart items, undo your last watch addition and switch planned stores in Pantry.</p>
+<p class="scope">If the address and code match and you agree, press <strong>Select</strong> on your watch. Press <strong>Back</strong> to cancel.</p>
+<p class="safety scope">Stay on this page until you submit sign-in. Leaving before you submit can clear the approval and anything you typed. Approval here is separate from the trip choice: approve shared shopping on your watch before editing a shared cart or switching the shared store. Those changes affect everyone.</p>
 <button id="proceed" disabled>I approved on my watch</button>
 </section>
 <section hidden id="credentials">
 <fieldset id="access" disabled>
-<p class="safety">Use a separate account with no private data and a dedicated, revocable app password, not your main password. Item labels may appear in diagnostics. Access lasts up to 4 hours. Open or join the trip in Pantry first. Avoid editing the same item or switching stores at the same time as another shopper. Change items or stores on your phone between watch actions, then refresh the watch.</p>
+<p class="safety">Use a separate account with no private data and a dedicated, revocable app password, not your main password. Item labels may appear in diagnostics. Access lasts up to 4 hours. Open or join the trip in Pantry first.</p>
 <label for="login">Nextcloud username</label>
 <input id="login" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="128">
 <label for="pass">App password</label>
 <input id="pass" type="password" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="256">
-<p class="scope">By signing in, you let Pantry read your account ID and trip and let your watch add items, return selected cart items and undo your last addition. A deliberate watch choice can also change the active store for the trip.</p>
-<p class="safety" id="privacy">This saves your address, account and dedicated, revocable app password in the official Pebble app’s private phone preferences in plain text, not a vault. Backups can copy it; updates with the same app ID can read it. Install only trusted updates. Use Forget to remove it from this phone.</p>
-<p class="scope">Future solo trips open ready to shop: anyone using this watch can add, return, undo or select a planned store. On shared trips, the watch asks first, and a shared cart return needs named confirmation. Signing in never changes the cart or active store.</p>
+<p class="scope"><strong>What the watch can do:</strong> By signing in, you let Pantry read your account ID and trip and let your watch add items, return selected cart items and undo your last addition. A deliberate watch choice can also change the active store for the trip.</p>
+<p class="safety" id="privacy"><strong>What gets saved:</strong> This saves your address, account and dedicated, revocable app password in the official Pebble app’s private phone preferences in plain text, not a vault. Backups can copy it; updates with the same app ID can read it. Install only trusted updates. Use Forget to remove it from this phone and revoke the app password in Nextcloud to end its access.</p>
+<p class="scope"><strong>While shopping:</strong> Future solo trips open ready to shop: anyone using this watch can add, return, undo or select a planned store. On shared trips, cart and store changes affect everyone. The watch asks first, and a shared cart return needs named confirmation. Signing in never changes the cart or active store.</p>
+<p class="scope safety">Avoid editing the same item or switching stores at the same time as another shopper. Change items or stores on your phone between watch actions, then refresh the watch.</p>
 <button id="connect">Sign in and save</button>
 </fieldset>
 </section>

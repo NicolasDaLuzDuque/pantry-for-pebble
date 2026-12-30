@@ -130,6 +130,7 @@ module.exports = function client(port,policy,nextScope) {
     next();
   }
   return {run:run,project:project,close:close,interrupt:interrupt,selection:cursor,
+    article:function(ref,index) { return !busy && !closed && snapshot && view && view.article(ref,index); },
     rotate:function() { scopeKey = undefined; },
     target:function(ref) { return view && view.target(ref); }};
 };

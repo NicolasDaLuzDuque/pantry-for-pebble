@@ -4,24 +4,33 @@
 
 Keep your phone in your pocket while you shop. Start or join a shopping trip in [Nextcloud Pantry](https://github.com/chenasraf/nextcloud-pantry) on your phone, then open Pantry on your Pebble Time 2. Scroll through the list by aisle and press **Select** as you put each item in your cart.
 
-<p>
+<p align="center">
   <picture>
     <source media="(prefers-reduced-motion: reduce)" srcset="docs/screenshots/list.png">
-    <img src="docs/screenshots/aisle-scrolling.gif" alt="Browsing the shopping list by aisle" width="200" height="228">
+    <img src="docs/screenshots/aisle-scrolling.gif" alt="Browse Market by aisle and add bananas. The count drops from five items left to four." width="200" height="228">
   </picture>
-  <img src="docs/screenshots/cart.png" alt="Reviewing the shared cart at Market" width="200" height="228">
-  <img src="docs/screenshots/stores.png" alt="Choosing Bakery as the next stop for everyone" width="200" height="228">
+  <img src="docs/screenshots/item-note.png" alt="Two avocados: one ripe for today, one for the weekend." width="200" height="228">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/screenshots/cart.png">
+    <img src="docs/screenshots/cart.gif" alt="Switch between the cart and shopping list without losing your place in either one." width="200" height="228">
+  </picture>
+  <img src="docs/screenshots/clear.png" alt="Market is clear. Select switches everyone on the shared trip to Bakery." width="200" height="228">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/screenshots/all-collected.png">
+    <img src="docs/screenshots/all-collected.gif" alt="All collected at Bakery. Review the eight items from both stores before finishing on the phone." width="200" height="228">
+  </picture>
 </p>
 
-*Time 2 emulator with sample groceries. [See the controls and still screenshots](docs/user-guide.md#shared-trips).*
+*One shared trip from Market to Bakery, with sample groceries on the Time 2 emulator. [See the stills and controls](docs/user-guide.md#the-shopping-list).*
 
 ## Shopping from your watch
 
-- Review the cart, put an item back or undo your last addition.
-- Shop together using the same cart. Choose **Back → Refresh** to see what someone else just picked up.
+- Hold **Select** on an item to read its full name, quantity and notes. Press **Back** to return to the same row.
+- Choose **Back → Cart review** to check what you've picked up or put an item back. The list and cart each remember your place. Use **Back → Undo [name]** to undo your last eligible addition.
+- On a shared trip, the list and cart refresh automatically when your watch is connected and Pantry has been idle for about a minute. Choose **Back → Refresh** to check sooner.
 - Switch between planned stores. When a [store is clear](docs/user-guide.md#planned-stores), you can move on without ending the trip. On a shared trip, switching stores changes the active store for everyone.
 
-Finish the trip and check out on your phone.
+On **All collected**, wait for **Select: view cart** before pressing **Select** to review your cart. In view-only mode, **Select** refreshes instead. Finish the trip and check out on your phone.
 
 ## Get started
 

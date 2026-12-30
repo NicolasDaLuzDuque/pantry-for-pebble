@@ -328,7 +328,7 @@ for(const method of ['GET','POST'])test('remember: stale Forget leaves a restore
     }
     return network(url,opt);
   };
-  c.watch(method==='POST'?'check':'sync',809,item.Action);await flush();assert.ok(signal && !signal.aborted);
+  c.watch(method==='POST'?'check':'sync',809,method==='POST'?item.Action:undefined);await flush();assert.ok(signal && !signal.aborted);
   const timers=[...b.timers],n=b.out.length,requests=c.trace.length,remove=await prepare(b);
   store.map.set(key,replacement);
   assert.equal(await b.config(remove),'blocked');assert.equal(await b.config(remove),'blocked');
@@ -639,7 +639,7 @@ if(process.env.PANTRY_082_PBW)test('upgrade 082: saved views require consent, ap
   const a=JSON.parse(part(previous,'appinfo.json')),b=JSON.parse(part(current,'appinfo.json'));
   assert.equal(a.versionLabel,'0.8.2');assert.equal(b.versionLabel,require('../package.json').version);
   for(const name of ['uuid','usesPermissions','displayName'])assert.deepEqual(a[name],b[name]);
-  assert.deepEqual(b.messageKeys,{...a.messageKeys,Route:10016,Shared:10017});
+  assert.deepEqual(b.messageKeys,{...a.messageKeys,Route:10016,Shared:10017,DetailPage:10018,Article:10019,Launch:10020});
   function replace(file,store){
     const vm=boot(true,true,part(file,'pebble-js-app.js'),env=>{env.__localStorageShimmed=true;env.localStorage=store;});
     vm.events.ready();return vm;
@@ -679,7 +679,7 @@ if(process.env.PANTRY_UPGRADE==='1')test('remember: archived upgrade and stock s
     'f130b1d42b437dfffdbbd00d1785480e69f5055d3e99c9de0d987f6ce30f2534');
   const a=JSON.parse(zip(prior,'appinfo.json')),b=JSON.parse(zip(candidate,'appinfo.json'));
   for(const field of ['uuid','displayName','usesPermissions','targetPlatforms','configPage'])assert.deepEqual(a[field],b[field]);
-  assert.deepEqual(b.messageKeys,{...a.messageKeys,Route:10016,Shared:10017});
+  assert.deepEqual(b.messageKeys,{...a.messageKeys,Route:10016,Shared:10017,DetailPage:10018,Article:10019,Launch:10020});
   assert.equal(b.versionLabel,require('../package.json').version);assert.equal(a.versionLabel,'0.7.2');
   assert.equal(zip(candidate,'settings.html'),fs.readFileSync('settings.html','utf8'));
   const commit='aa974e3c254be34e2346d9dd92037bf133f5bde2';
@@ -810,7 +810,9 @@ for(const mode of ['ordinary','remembered'])test('review deadline: '+mode+' fail
   const count=requests();
   setAge(MAX_ACCESS_MS-62000);
   const rolled=await c.send(mode==='remembered'?'launch':'sync');
-  assert.deepEqual(rolled,{Seq:rolled.Seq,State:'expired'});
+  assert.ok(Number.isInteger(rolled.Launch) && rolled.Launch>0);
+  if(mode==='ordinary')assert.equal(rolled.Launch,last.Launch);else assert.notEqual(rolled.Launch,last.Launch);
+  assert.deepEqual(rolled,{Seq:rolled.Seq,State:'expired',Launch:rolled.Launch});
   assert.equal((await c.send('launch')).State,'expired');
   // Merely catching up to the last observed time does not revive anything.
   setAge(MAX_ACCESS_MS-2000);
@@ -861,7 +863,7 @@ for(const stage of ['read','submitted'])test('review deadline: rollback during h
   // request budget still looks valid; the access clock must catch it.
   setAge(MAX_ACCESS_MS-1000);assert.equal(await c.status(),'temporary:saved');
   setAge(MAX_ACCESS_MS-1500);release();await flush();
-  assert.deepEqual(c.out.filter(x=>x.Seq===seq),[{Seq:seq,State:'expired'}]);
+  assert.deepEqual(c.out.filter(x=>x.Seq===seq),[{Seq:seq,State:'expired',...(stage==='read'?{Launch:first.Launch}:{})}]);
   assert.equal((await c.send('launch')).State,'expired');assert.equal(c.requests.length,count);
   assert.equal(c.posts.length,Number(stage==='submitted'));assert.deepEqual(store.writes,[]);
 });
@@ -1020,7 +1022,7 @@ for(const stage of ['read','submitted'])test('four-hour access: suspended clock 
   assert.ok(release,'request held just before the cap');
   const requests=c.trace.length;
   setAge(MAX_ACCESS_MS);release();await flush();
-  assert.deepEqual(c.out.filter(x=>x.Seq===seq),[{Seq:seq,State:'expired'}]);
+  assert.deepEqual(c.out.filter(x=>x.Seq===seq),[{Seq:seq,State:'expired',...(stage==='read'?{Launch:first.Launch}:{})}]);
   assert.equal(c.trace.length,requests);assert.equal(c.posts.length,Number(stage==='submitted'));
   assert.equal((await c.send('sync')).State,'setup');assert.equal(c.timers.size,0);
 });
@@ -1187,7 +1189,8 @@ test('shopping preference: held POST never grants a stale receipt after interrup
     if(fault==='downgrade')store.map.set(key,record());
     if(fault==='expire')now+=MAX_ACCESS_MS;
     if(fault==='recoveryTrip'){
-      c.sim.session.id=71;assert.equal((await c.send('sync','recover')).State,'replaced');assert.ok(post.opt.signal.aborted);
+      c.sim.session.id=71;c.watch('sync',seq+1,'recover');await flush();
+      assert.equal(c.out.find(x=>x.Seq===seq+1).State,'replaced');assert.ok(post.opt.signal.aborted);
     }
     release();await flush();assert.equal(c.posts.length,1,fault);assert.ok(!c.out.some(x=>x.Buzz||x.Undo));
     const reply=c.out.find(x=>x.Seq===seq);
@@ -1424,7 +1427,9 @@ test('launch: replacement is bounded, canceled timers and late reads cannot sett
     if(fault!=='denied')assert.ok(b.signal.aborted);
     b.release();await flush();assert.equal(c.requests.length,count);assert.equal(c.timers.size,0);
     const reset=intent||fault==='disconnect';
-    assert.deepEqual(c.out.filter(x=>x.Seq),reset?[]:[{Seq:90,State:fault==='denied'?'auth':'timeout'}]);
+    const replies=c.out.filter(x=>x.Seq);
+    if(!reset)assert.ok(Number.isInteger(replies[0].Launch) && replies[0].Launch>0);
+    assert.deepEqual(replies,reset?[]:[{Seq:90,State:fault==='denied'?'auth':'timeout',Launch:replies[0].Launch}]);
     assert.ok(!c.out.some(x=>x.Action||x.Rows));assert.equal(c.posts.length,0);
     assert.equal(await c.status(),intent?'none:empty':'none:saved');
   }

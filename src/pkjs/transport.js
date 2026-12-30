@@ -77,12 +77,12 @@ module.exports = function transport(env, base, editMode) {
         (!editable || method !== 'GET' || active[0].method !== 'GET'))) return reply('blocked');
     var ended = false, timer, slot = {method:method,cancel:cancel};
     active.push(slot);
-    function done(error, data) {
+    function done(error, data, transient) {
       if (ended || closed) return;
       ended = true;
       active.splice(active.indexOf(slot),1);
       if (timer !== undefined) env.clearTimeout(timer);
-      reply(error, data);
+      reply(error, data, transient);
     }
     var url = base + path + '?format=json';
     var controller;
@@ -138,6 +138,10 @@ module.exports = function transport(env, base, editMode) {
       if (response.redirected !== false || response.url !== url ||
           (response.status >= 300 && response.status < 400)) return done('blocked');
       if (denied(response.status)) return done('auth');
+      // Only a trusted, positive HTTP observation is an automatic retry
+      // candidate. Generic fetch failures may be TLS, CORS or local policy.
+      if (method === 'POST' && [408,502,503,504].indexOf(response.status) >= 0)
+        return done('offline',null,true);
       if (response.status !== 200 && !refusal(response.status)) return done('offline');
       return response.text().then(function(text){ parse(text,response.status); });
     }
